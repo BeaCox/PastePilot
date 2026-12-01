@@ -1,4 +1,5 @@
 import Foundation
+import PastePilotCore
 
 extension ClipboardActionFactory {
     static func textActions(for content: String) -> [ClipboardAction] {
@@ -202,6 +203,8 @@ extension ClipboardActionFactory {
                 key = "files:\(urls.map(\.path).joined(separator: "|"))"
             case let .copyRichText(id):
                 key = "rich-text:\(id.uuidString)"
+            case let .copyRichTextHTML(id):
+                key = "rich-text-html:\(id.uuidString)"
             case let .revealCachedImageFile(fileName):
                 key = "reveal-cache:\(fileName)"
             case let .revealFiles(urls):

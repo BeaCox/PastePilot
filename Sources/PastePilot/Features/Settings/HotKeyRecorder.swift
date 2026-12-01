@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import SwiftUI
+import PastePilotCore
 
 enum HotKeyFormatter {
     static func carbonModifiers(from flags: NSEvent.ModifierFlags) -> UInt32 {

@@ -1,4 +1,5 @@
 import SwiftUI
+import PastePilotCore
 
 struct CompactHistoryItem: View {
     let item: ClipboardItem

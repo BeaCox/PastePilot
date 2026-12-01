@@ -1,5 +1,6 @@
 import Carbon
 import Foundation
+import PastePilotCore
 
 enum PasteCloseBehavior: String, CaseIterable {
     case keepOpen
@@ -169,6 +170,9 @@ final class AppSettings: ObservableObject {
 
     private let persistence: AppSettingsPersistence
     @Published private var localActionPluginCatalog: LocalActionPluginCatalogState
+    private(set) var availableCustomClipboardActions: [CustomClipboardAction]
+    private(set) var userSensitivePatterns: [UserSensitivePattern]
+    private(set) var ignoredBundleIdentifierSet: Set<String>
 
     var pluginsDirectoryURL: URL {
         localActionPluginCatalog.directoryURL
@@ -252,6 +256,9 @@ final class AppSettings: ObservableObject {
 
     @Published var ignoredBundleIdentifiers: String {
         didSet {
+            ignoredBundleIdentifierSet = Self.makeIgnoredBundleIdentifierSet(
+                ignoredBundleIdentifiers
+            )
             persist(
                 ignoredBundleIdentifiers,
                 for: Setting.ignoredBundleIdentifiers
@@ -412,6 +419,9 @@ final class AppSettings: ObservableObject {
 
     @Published var customSensitivePatterns: String {
         didSet {
+            userSensitivePatterns = UserSensitivePattern.patterns(
+                from: customSensitivePatterns
+            )
             persist(
                 customSensitivePatterns,
                 for: Setting.customSensitivePatterns
@@ -427,6 +437,7 @@ final class AppSettings: ObservableObject {
                 )
                 return
             }
+            refreshAvailableCustomClipboardActions()
             persistCustomClipboardActions()
         }
     }
@@ -479,8 +490,12 @@ final class AppSettings: ObservableObject {
             in: persistence,
             supportedValues: Self.supportedStorageLimitsMB
         )
-        ignoredBundleIdentifiers = persistence.string(
+        let loadedIgnoredBundleIdentifiers = persistence.string(
             for: Setting.ignoredBundleIdentifiers
+        )
+        ignoredBundleIdentifiers = loadedIgnoredBundleIdentifiers
+        ignoredBundleIdentifierSet = Self.makeIgnoredBundleIdentifierSet(
+            loadedIgnoredBundleIdentifiers
         )
         let openHotKey = AppSettingsValidation.validatedHotKey(
             keyCode: persistence.integer(for: Setting.hotKeyCode),
@@ -555,32 +570,33 @@ final class AppSettings: ObservableObject {
             in: persistence,
             as: SensitiveContentStoragePolicy.self
         )
-        customSensitivePatterns = persistence.string(
+        let loadedCustomSensitivePatterns = persistence.string(
             for: Setting.customSensitivePatterns
         )
-        customClipboardActions = Self.decodeCustomClipboardActions(
+        customSensitivePatterns = loadedCustomSensitivePatterns
+        userSensitivePatterns = UserSensitivePattern.patterns(
+            from: loadedCustomSensitivePatterns
+        )
+        let loadedCustomClipboardActions = Self.decodeCustomClipboardActions(
             persistence.string(for: Setting.customClipboardActions)
         )
+        customClipboardActions = loadedCustomClipboardActions
         savedSearches = Self.decodeSavedSearches(
             persistence.string(for: Setting.savedSearches)
         )
-        localActionPluginCatalog = LocalActionPluginCatalogState(
+        let catalog = LocalActionPluginCatalogState(
             directoryURL: pluginsDirectoryURL,
             disabledIdentifiers: Self.decodeDisabledLocalActionPluginIdentifiers(
                 persistence.string(for: Setting.disabledLocalActionPluginIdentifiers)
             )
         )
+        localActionPluginCatalog = catalog
+        availableCustomClipboardActions = Self.makeAvailableCustomClipboardActions(
+            customActions: loadedCustomClipboardActions,
+            catalog: catalog
+        )
         reloadLocalActionPlugins()
         persistCurrentValues()
-    }
-
-    var availableCustomClipboardActions: [CustomClipboardAction] {
-        CustomClipboardAction.normalized(
-            customClipboardActions + localActionPlugins
-                .filter { isLocalActionPluginEnabled($0.id) }
-                .flatMap(\.actions),
-            limit: CustomClipboardAction.maximumRuntimeCount
-        )
     }
 
     func isLocalActionPluginEnabled(_ identifier: String) -> Bool {
@@ -589,11 +605,13 @@ final class AppSettings: ObservableObject {
 
     func setLocalActionPlugin(_ identifier: String, isEnabled: Bool) {
         localActionPluginCatalog.setPlugin(identifier, isEnabled: isEnabled)
+        refreshAvailableCustomClipboardActions()
         persistDisabledLocalActionPluginIdentifiers()
     }
 
     func reloadLocalActionPlugins() {
         localActionPluginCatalog.reload()
+        refreshAvailableCustomClipboardActions()
     }
 
     func createPluginsDirectory() throws {
@@ -602,6 +620,7 @@ final class AppSettings: ObservableObject {
 
     func importLocalActionPlugins(from sourceURLs: [URL]) throws {
         try localActionPluginCatalog.importPlugins(from: sourceURLs)
+        refreshAvailableCustomClipboardActions()
     }
 
     func exportLocalActionPlugin(
@@ -639,18 +658,35 @@ final class AppSettings: ObservableObject {
         savedSearches.removeAll { $0.id == id }
     }
 
-    var userSensitivePatterns: [UserSensitivePattern] {
-        UserSensitivePattern.patterns(from: customSensitivePatterns)
-    }
-
     var resolvedPasteStackSeparator: String {
         (PasteStackSeparator(rawValue: pasteStackSeparator) ?? .newline)
             .value(customValue: customPasteStackSeparator)
     }
 
-    var ignoredBundleIdentifierSet: Set<String> {
+    private func refreshAvailableCustomClipboardActions() {
+        availableCustomClipboardActions = Self.makeAvailableCustomClipboardActions(
+            customActions: customClipboardActions,
+            catalog: localActionPluginCatalog
+        )
+    }
+
+    private static func makeAvailableCustomClipboardActions(
+        customActions: [CustomClipboardAction],
+        catalog: LocalActionPluginCatalogState
+    ) -> [CustomClipboardAction] {
+        CustomClipboardAction.normalized(
+            customActions + catalog.plugins
+                .filter { !catalog.disabledIdentifiers.contains($0.id) }
+                .flatMap(\.actions),
+            limit: CustomClipboardAction.maximumRuntimeCount
+        )
+    }
+
+    private static func makeIgnoredBundleIdentifierSet(
+        _ rawValue: String
+    ) -> Set<String> {
         Set(
-            ignoredBundleIdentifiers
+            rawValue
                 .components(separatedBy: .newlines)
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
@@ -691,6 +727,7 @@ final class AppSettings: ObservableObject {
         customClipboardActions = []
         savedSearches = []
         localActionPluginCatalog.removeAllDisabledIdentifiers()
+        refreshAvailableCustomClipboardActions()
         persistDisabledLocalActionPluginIdentifiers()
     }
 

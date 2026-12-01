@@ -3,29 +3,29 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-struct ClipboardImageStore {
-    let directoryURL: URL
+public struct ClipboardImageStore: Sendable {
+    public let directoryURL: URL
 
-    init(directoryURL: URL) {
+    public init(directoryURL: URL) {
         self.directoryURL = directoryURL
     }
 
-    func image(fileName: String) -> NSImage? {
+    public func image(fileName: String) -> NSImage? {
         NSImage(contentsOf: url(fileName: fileName))
     }
 
-    func fileURL(fileName: String) -> URL {
+    public func fileURL(fileName: String) -> URL {
         url(fileName: fileName)
     }
 
-    static func cgImage(at url: URL) -> CGImage? {
+    public static func cgImage(at url: URL) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
             return nil
         }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
-    func thumbnail(fileName: String, pointSize: CGFloat) -> NSImage? {
+    public func thumbnail(fileName: String, pointSize: CGFloat) -> NSImage? {
         let fileURL = url(fileName: fileName)
         guard let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil) else {
             return nil
@@ -50,18 +50,18 @@ struct ClipboardImageStore {
         )
     }
 
-    func path(fileName: String) -> String {
+    public func path(fileName: String) -> String {
         url(fileName: fileName).path
     }
 
-    func byteCount(fileName: String) -> Int64 {
+    public func byteCount(fileName: String) -> Int64 {
         let attributes = try? FileManager.default.attributesOfItem(
             atPath: url(fileName: fileName).path
         )
         return (attributes?[.size] as? NSNumber)?.int64Value ?? 0
     }
 
-    func save(_ data: Data, fileName: String) throws {
+    public func save(_ data: Data, fileName: String) throws {
         try FileManager.default.createDirectory(
             at: directoryURL,
             withIntermediateDirectories: true
@@ -69,11 +69,11 @@ struct ClipboardImageStore {
         try data.write(to: url(fileName: fileName), options: .atomic)
     }
 
-    func delete(fileName: String) {
+    public func delete(fileName: String) {
         try? FileManager.default.removeItem(at: url(fileName: fileName))
     }
 
-    func removeOrphans(retaining fileNames: Set<String>) {
+    public func removeOrphans(retaining fileNames: Set<String>) {
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: directoryURL,
             includingPropertiesForKeys: nil
@@ -90,15 +90,15 @@ struct ClipboardImageStore {
     }
 }
 
-struct ProcessedClipboardImage: Sendable {
-    let fileName: String
-    let byteCount: Int
-    let digest: String
-    let width: Int
-    let height: Int
-    let perceptualHash: String?
+public struct ProcessedClipboardImage: Sendable {
+    public let fileName: String
+    public let byteCount: Int
+    public let digest: String
+    public let width: Int
+    public let height: Int
+    public let perceptualHash: String?
 
-    init(
+    public init(
         fileName: String,
         byteCount: Int,
         digest: String,
@@ -115,18 +115,20 @@ struct ProcessedClipboardImage: Sendable {
     }
 }
 
-enum ClipboardImageProcessingError: Error {
+public enum ClipboardImageProcessingError: Error {
     case encodingFailed
     case exceedsSizeLimit
 }
 
-final class ClipboardImageProcessingQueue: @unchecked Sendable {
+public final class ClipboardImageProcessingQueue: Sendable {
     private let queue = DispatchQueue(
         label: "PastePilot.ImageProcessingQueue",
         qos: .userInitiated
     )
 
-    func encodeAndSave(
+    public init() {}
+
+    public func encodeAndSave(
         _ image: CGImage,
         fileName: String,
         imageStore: ClipboardImageStore,

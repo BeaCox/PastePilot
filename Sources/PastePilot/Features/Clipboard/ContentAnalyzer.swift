@@ -1,4 +1,5 @@
 import Foundation
+import PastePilotCore
 
 struct UserSensitivePattern: Equatable, Sendable {
     enum MatchKind: Equatable, Sendable {
@@ -39,7 +40,7 @@ struct UserSensitivePattern: Equatable, Sendable {
     }
 }
 
-enum ContentAnalysisTrait: String, CaseIterable, Hashable {
+enum ContentAnalysisTrait: String, CaseIterable, Hashable, Sendable {
     case json
     case url
     case color
@@ -57,7 +58,7 @@ enum ContentAnalysisTrait: String, CaseIterable, Hashable {
     case jwt
 }
 
-struct AnalysisResult {
+struct AnalysisResult: Sendable {
     let kind: ContentKind
     let containsSensitiveData: Bool
     let confidence: Double
@@ -96,6 +97,8 @@ enum ContentAnalyzer {
     }
 
     static let maximumUserRegexInspectionLength = 100_000
+    static let maximumClassificationInspectionLength = 16_384
+    static let maximumJSONInspectionByteCount = 512_000
     private static let userRegexCache = BoundedRegexCache(capacity: 256)
 
     private static let colorRegex = RegexFactory.make(
@@ -223,9 +226,12 @@ enum ContentAnalyzer {
             )
         }
 
-        let isXML = looksLikeXML(text)
-        let isSQL = looksLikeSQL(text)
-        let isYAML = looksLikeYAML(text)
+        let inspectionText = text.count > maximumClassificationInspectionLength
+            ? String(text.prefix(maximumClassificationInspectionLength))
+            : text
+        let isXML = looksLikeXML(inspectionText)
+        let isSQL = looksLikeSQL(inspectionText)
+        let isYAML = looksLikeYAML(inspectionText)
 
         var candidates = [
             DetectionCandidate(
@@ -240,15 +246,15 @@ enum ContentAnalyzer {
             jsonCandidate(for: text),
             urlCandidate(for: text),
             colorCandidate(for: text),
-            errorCandidate(for: text),
-            commandCandidate(for: text),
-            markdownCandidate(for: text),
-            codeCandidate(for: text, isXML: isXML, isSQL: isSQL, isYAML: isYAML)
+            errorCandidate(for: inspectionText),
+            commandCandidate(for: inspectionText),
+            markdownCandidate(for: inspectionText),
+            codeCandidate(for: inspectionText, isXML: isXML, isSQL: isSQL, isYAML: isYAML)
         ].compactMap(\.self).forEach { candidates.append($0) }
 
         var traits = Set(candidates.flatMap(\.traits))
         let secondaryMatches = secondaryTraitMatches(
-            in: text,
+            in: inspectionText,
             isXML: isXML,
             isSQL: isSQL,
             isYAML: isYAML
@@ -360,7 +366,9 @@ enum ContentAnalyzer {
     }
 
     private static func jsonCandidate(for text: String) -> DetectionCandidate? {
-        guard let data = text.data(using: .utf8),
+        guard (text.first == "{" && text.last == "}") || (text.first == "[" && text.last == "]"),
+              text.utf8.count <= maximumJSONInspectionByteCount,
+              let data = text.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data),
               object is [String: Any] || object is [Any] else {
             return nil
@@ -390,7 +398,8 @@ enum ContentAnalyzer {
     }
 
     private static func colorCandidate(for text: String) -> DetectionCandidate? {
-        guard matches(colorRegex, in: text) else {
+        guard text.count <= 64,
+              matches(colorRegex, in: text) else {
             return nil
         }
         return DetectionCandidate(
@@ -407,8 +416,9 @@ enum ContentAnalyzer {
             "error:", "fatal:", "exception", "traceback", "stack trace",
             "uncaught", "segmentation fault", "command not found", "permission denied"
         ]
-        let lowercased = text.lowercased()
-        if let marker = markers.first(where: lowercased.contains) {
+        if let marker = markers.first(where: {
+            text.range(of: $0, options: .caseInsensitive) != nil
+        }) {
             return DetectionCandidate(
                 kind: .error,
                 confidence: 0.86,
@@ -593,19 +603,31 @@ enum ContentAnalyzer {
 
     private static func looksLikeYAML(_ text: String) -> Bool {
         guard text.contains("\n") else { return false }
-        let lines = text
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
-        guard lines.count >= 2 else { return false }
-        let keyValueCount = lines.filter {
-            matches(yamlKeyValueRegex, in: $0)
-        }.count
-        return keyValueCount >= 2
+        var nonEmptyLineCount = 0
+        var keyValueCount = 0
+        var inspectedLineCount = 0
+        text.enumerateLines { rawLine, stop in
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty, !line.hasPrefix("#") else { return }
+            nonEmptyLineCount += 1
+            if matches(yamlKeyValueRegex, in: line) {
+                keyValueCount += 1
+            }
+            if nonEmptyLineCount >= 2 && keyValueCount >= 2 {
+                stop = true
+                return
+            }
+            inspectedLineCount += 1
+            if inspectedLineCount >= 64 {
+                stop = true
+            }
+        }
+        return nonEmptyLineCount >= 2 && keyValueCount >= 2
     }
 
     private static func looksLikeXML(_ text: String) -> Bool {
-        matches(xmlDeclarationRegex, in: text) || matches(xmlTagRegex, in: text)
+        guard text.first == "<" else { return false }
+        return matches(xmlDeclarationRegex, in: text) || matches(xmlTagRegex, in: text)
     }
 
     private static func looksLikeSQL(_ text: String) -> Bool {
@@ -617,7 +639,7 @@ enum ContentAnalyzer {
             charactersIn: #""'`,.;:()[]{}<>"#
         )
         return text
-            .components(separatedBy: .whitespacesAndNewlines)
+            .split(whereSeparator: \.isWhitespace)
             .contains { rawToken in
                 let token = rawToken.trimmingCharacters(in: trimCharacters)
                 guard token.count >= 16,
@@ -632,18 +654,29 @@ enum ContentAnalyzer {
     }
 
     private static func looksLikeNaturalLanguage(_ text: String) -> Bool {
-        let words = text
-            .components(separatedBy: CharacterSet.letters.inverted)
-            .filter { $0.count >= 2 }
-        guard words.count >= 5 else { return false }
+        var wordCount = 0
+        var currentLetterRun = 0
+        for scalar in text.unicodeScalars {
+            if CharacterSet.letters.contains(scalar) {
+                currentLetterRun += 1
+                if currentLetterRun == 2 {
+                    wordCount += 1
+                    if wordCount >= 5 { break }
+                }
+            } else {
+                currentLetterRun = 0
+            }
+        }
+        guard wordCount >= 5 else { return false }
 
-        let lowercased = " \(text.lowercased()) "
+        let padded = " \(text) "
         let commonWords = [
             " the ", " and ", " or ", " to ", " for ", " with ", " about ",
             " this ", " that ", " is ", " are "
         ]
-        return commonWords.contains(where: lowercased.contains)
-            || matches(sentenceEndRegex, in: text)
+        return commonWords.contains {
+            padded.range(of: $0, options: .caseInsensitive) != nil
+        } || matches(sentenceEndRegex, in: text)
     }
 
     private static func matches(

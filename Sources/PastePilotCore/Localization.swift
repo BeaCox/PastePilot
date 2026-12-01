@@ -1,22 +1,33 @@
 import Foundation
 
-let pastePilotResourceBundle: Bundle = {
+private final class PastePilotCoreBundleToken {}
+
+public let pastePilotResourceBundle: Bundle = {
     let name = "PastePilot_PastePilot"
+    let bundleFilename = name + ".bundle"
+    let coreBundleURL = Bundle(for: PastePilotCoreBundleToken.self).bundleURL
     let candidates = [
         Bundle.main.resourceURL,
         Bundle.main.bundleURL,
         Bundle.main.bundleURL.deletingLastPathComponent(),
         Bundle.main.executableURL?.deletingLastPathComponent(),
+        coreBundleURL,
+        coreBundleURL.deletingLastPathComponent(),
     ]
     for base in candidates.compactMap({ $0 }) {
-        if let b = Bundle(url: base.appendingPathComponent(name + ".bundle")) {
-            return b
+        if let bundle = Bundle(url: base.appendingPathComponent(bundleFilename)) {
+            return bundle
         }
     }
-    return Bundle.module
+    if let loadedBundle = Bundle.allBundles.first(where: {
+        $0.bundleURL.lastPathComponent == bundleFilename
+    }) {
+        return loadedBundle
+    }
+    return Bundle.main
 }()
 
-extension String {
+public extension String {
     var localized: String {
         NSLocalizedString(self, bundle: pastePilotResourceBundle, comment: "")
     }

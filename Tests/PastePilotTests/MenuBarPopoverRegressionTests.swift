@@ -3,6 +3,7 @@ import Carbon
 import Foundation
 import SwiftUI
 import Testing
+import PastePilotCore
 @testable import PastePilot
 
 @MainActor
@@ -517,6 +518,48 @@ struct MenuBarPopoverRegressionTests {
 
         #expect(store.items.map(\.id) == [newer.id])
         store.flushHistoryWrites()
+    }
+
+    @Test
+    func filterMemoInvalidatesWhenRevisionSearchOrFullTextStateChanges() {
+        let first = ClipboardItem(content: "alpha note", kind: .text)
+        let second = ClipboardItem(content: "beta note", kind: .text)
+        let memo = MenuBarFilterMemo()
+        var fullTextSearch = FullTextSearchState()
+
+        let initial = memo.filteredItems(
+            from: [first, second],
+            revision: 1,
+            searchText: "",
+            fullTextSearch: fullTextSearch
+        )
+        #expect(initial.count == 2)
+
+        let filtered = memo.filteredItems(
+            from: [first, second],
+            revision: 1,
+            searchText: "alpha",
+            fullTextSearch: fullTextSearch
+        )
+        #expect(filtered.map(\.id) == [first.id])
+
+        let token = fullTextSearch.start(query: "alpha")
+        fullTextSearch.finish(token: token, ids: [second.id])
+        let withFullText = memo.filteredItems(
+            from: [first, second],
+            revision: 1,
+            searchText: "alpha",
+            fullTextSearch: fullTextSearch
+        )
+        #expect(Set(withFullText.map(\.id)) == [first.id, second.id])
+
+        let updatedRevision = memo.filteredItems(
+            from: [first],
+            revision: 2,
+            searchText: "",
+            fullTextSearch: fullTextSearch
+        )
+        #expect(updatedRevision.map(\.id) == [first.id])
     }
 
     private func fittingSize<V: View>(for view: V) -> CGSize {

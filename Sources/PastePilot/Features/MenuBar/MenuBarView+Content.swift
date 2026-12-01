@@ -1,4 +1,5 @@
 import SwiftUI
+import PastePilotCore
 
 extension MenuBarView {
     var panelContent: some View {
@@ -332,6 +333,7 @@ extension MenuBarView {
     @ViewBuilder
     var historyList: some View {
         let items = filteredItems
+        let userSensitivePatterns = settings.userSensitivePatterns
         if items.isEmpty {
             ContentUnavailableView(
                 emptyStateTitle,
@@ -365,7 +367,7 @@ extension MenuBarView {
                             CompactHistoryItem(
                                 item: item,
                                 image: store.thumbnail(for: item),
-                                userSensitivePatterns: settings.userSensitivePatterns,
+                                userSensitivePatterns: userSensitivePatterns,
                                 showSourceAppIcon: settings.showSourceAppIconInHistory,
                                 shortcutNumber: MenuBarPopoverState.shortcutNumber(
                                     for: item,
@@ -435,7 +437,7 @@ extension MenuBarView {
                 }
                 .coordinateSpace(name: HistoryListCoordinateSpace.name)
                 .onPreferenceChange(HistoryItemFramePreferenceKey.self) {
-                    historyItemFrames = $0
+                    historyItemFrameStore.update($0)
                 }
                 .onChange(of: selectedID) {
                     guard needsScrollToSelection, let selectedID else { return }
@@ -469,7 +471,8 @@ extension MenuBarView {
             .background(
                 StablePopover(
                     isPresented: previewedItem != nil,
-                    anchorRect: previewedID.flatMap { historyItemFrames[$0] },
+                    previewedID: previewedID,
+                    frameStore: historyItemFrameStore,
                     instantClose: previewClosesInstantly,
                     animationEnabled: settings.previewAnimationEnabled
                 ) {
@@ -480,7 +483,8 @@ extension MenuBarView {
                             customActions: settings.availableCustomClipboardActions,
                             performAction: performAction,
                             hoverChanged: handlePreviewHover,
-                            previewSnippet: store.previewSnippet
+                            previewSnippet: store.previewSnippet,
+                            richText: store.richText
                         )
                     }
                 }

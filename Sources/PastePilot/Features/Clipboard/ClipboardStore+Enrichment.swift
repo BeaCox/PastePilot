@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import PastePilotCore
 
 extension ClipboardStore {
     func fetchLinkMetadataIfNeeded(for itemID: UUID, urlString: String) {

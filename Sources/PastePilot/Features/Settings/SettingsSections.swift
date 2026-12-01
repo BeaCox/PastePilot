@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import PastePilotCore
 
 struct GeneralSettingsPage: View {
     @ObservedObject var settings: AppSettings

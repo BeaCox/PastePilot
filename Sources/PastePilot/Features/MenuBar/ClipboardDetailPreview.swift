@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import PastePilotCore
 
 struct ClipboardDetailPreview: View {
     let item: ClipboardItem
@@ -8,6 +9,11 @@ struct ClipboardDetailPreview: View {
     let performAction: (ClipboardAction) -> Void
     let hoverChanged: (Bool) -> Void
     let previewSnippet: (ClipboardItem, Int, Bool) -> TextPreview.Snippet
+    var richText: (ClipboardItem) -> (rtfBase64: String?, html: String?)? = {
+        ($0.richTextRTFBase64 != nil || $0.richTextHTML != nil)
+            ? ($0.richTextRTFBase64, $0.richTextHTML)
+            : nil
+    }
     @State private var revealsSensitiveContent = false
 
     var body: some View {
@@ -23,7 +29,7 @@ struct ClipboardDetailPreview: View {
                     } else if item.kind == .richText,
                               !hidesSensitiveContent,
                               !TextPreview.shouldUsePlainTextFallback(forRichText: item) {
-                        RichTextPreview(item: item)
+                        RichTextPreview(item: item, richText: richText)
                             .frame(minHeight: 80, maxHeight: 180)
                     } else if let image {
                         if hidesSensitiveContent {
@@ -90,11 +96,50 @@ struct ClipboardDetailPreview: View {
 
 }
 
+@MainActor
+private final class PreviewSnippetMemo {
+    private struct Key: Equatable {
+        let itemID: UUID
+        let contentDigest: String?
+        let contentCount: Int
+        let contentHash: Int
+        let visibleCharacterLimit: Int
+        let revealsSensitiveContent: Bool
+    }
+
+    private var lastKey: Key?
+    private var cachedValue: (content: AttributedString, isTruncated: Bool)?
+
+    func renderedPreview(
+        for item: ClipboardItem,
+        visibleCharacterLimit: Int,
+        revealsSensitiveContent: Bool,
+        build: () -> (content: AttributedString, isTruncated: Bool)
+    ) -> (content: AttributedString, isTruncated: Bool) {
+        let key = Key(
+            itemID: item.id,
+            contentDigest: item.contentDigest,
+            contentCount: item.content.count,
+            contentHash: item.content.hashValue,
+            visibleCharacterLimit: visibleCharacterLimit,
+            revealsSensitiveContent: revealsSensitiveContent
+        )
+        if lastKey == key, let cachedValue {
+            return cachedValue
+        }
+        let value = build()
+        lastKey = key
+        cachedValue = value
+        return value
+    }
+}
+
 private struct PlainTextPreview: View {
     let item: ClipboardItem
     let revealsSensitiveContent: Bool
     let previewSnippet: (ClipboardItem, Int, Bool) -> TextPreview.Snippet
     @State private var visibleCharacterLimit = TextPreview.initialDetailCharacterLimit
+    @State private var snippetMemo = PreviewSnippetMemo()
 
     var body: some View {
         let preview = renderedPreview
@@ -154,20 +199,26 @@ private struct PlainTextPreview: View {
     }
 
     private var renderedPreview: (content: AttributedString, isTruncated: Bool) {
-        if item.kind == .json,
-           !item.hasExternalContent,
-           (!item.requiresSensitiveContentReveal || revealsSensitiveContent),
-           TextPreview.canFormatJSON(item.content),
-           let formatted = ContentTransformer.formatJSON(item.content) {
-            let snippet = TextPreview.clippedText(
-                from: formatted,
-                maxCharacters: visibleCharacterLimit
-            )
-            return (JSONSyntaxHighlighter.highlight(snippet.text), snippet.isTruncated)
-        }
+        snippetMemo.renderedPreview(
+            for: item,
+            visibleCharacterLimit: visibleCharacterLimit,
+            revealsSensitiveContent: revealsSensitiveContent
+        ) {
+            if item.kind == .json,
+               !item.hasExternalContent,
+               (!item.requiresSensitiveContentReveal || revealsSensitiveContent),
+               TextPreview.canFormatJSON(item.content),
+               let formatted = ContentTransformer.formatJSON(item.content) {
+                let snippet = TextPreview.clippedText(
+                    from: formatted,
+                    maxCharacters: visibleCharacterLimit
+                )
+                return (JSONSyntaxHighlighter.highlight(snippet.text), snippet.isTruncated)
+            }
 
-        let snippet = previewSnippet(item, visibleCharacterLimit, revealsSensitiveContent)
-        return (AttributedString(snippet.text), snippet.isTruncated)
+            let snippet = previewSnippet(item, visibleCharacterLimit, revealsSensitiveContent)
+            return (AttributedString(snippet.text), snippet.isTruncated)
+        }
     }
 
     private var previewFontDesign: Font.Design {
@@ -188,9 +239,17 @@ private struct PlainTextPreview: View {
 }
 
 private struct TextKitPreview: NSViewRepresentable {
+    final class Coordinator {
+        var lastContent: AttributedString?
+        var lastFontDesign: Font.Design?
+        var lastAccessibilityLabel: String?
+    }
+
     let content: AttributedString
     let fontDesign: Font.Design
     let accessibilityLabel: String
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
@@ -221,21 +280,29 @@ private struct TextKitPreview: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? NSTextView else { return }
 
-        let attributedString = NSMutableAttributedString(content)
-        attributedString.addAttributes(
-            [.font: font],
-            range: NSRange(location: 0, length: attributedString.length)
-        )
-
-        if textView.string != attributedString.string {
+        if context.coordinator.lastContent != content
+            || context.coordinator.lastFontDesign != fontDesign {
+            let attributedString = NSMutableAttributedString(content)
+            attributedString.addAttributes(
+                [.font: font],
+                range: NSRange(location: 0, length: attributedString.length)
+            )
             textView.textStorage?.setAttributedString(attributedString)
             textView.scrollRangeToVisible(NSRange(location: 0, length: 0))
+            textView.font = font
+            context.coordinator.lastContent = content
+            context.coordinator.lastFontDesign = fontDesign
         }
-        textView.font = font
-        textView.setAccessibilityLabel(accessibilityLabel)
+        if context.coordinator.lastAccessibilityLabel != accessibilityLabel {
+            textView.setAccessibilityLabel(accessibilityLabel)
+            context.coordinator.lastAccessibilityLabel = accessibilityLabel
+        }
     }
 
-    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: ()) {
+    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
+        coordinator.lastContent = nil
+        coordinator.lastFontDesign = nil
+        coordinator.lastAccessibilityLabel = nil
         clearTextView(in: scrollView)
     }
 
@@ -317,6 +384,7 @@ private struct FileListPreview: View {
 
 private struct RichTextPreview: NSViewRepresentable {
     let item: ClipboardItem
+    let richText: (ClipboardItem) -> (rtfBase64: String?, html: String?)?
 
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
@@ -338,7 +406,7 @@ private struct RichTextPreview: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? NSTextView else { return }
         textView.textStorage?.setAttributedString(
-            PreviewRenderCache.shared.richTextPreview(for: item)
+            PreviewRenderCache.shared.richTextPreview(for: item, richText: richText)
         )
     }
 
@@ -349,8 +417,12 @@ private struct RichTextPreview: NSViewRepresentable {
         scrollView.documentView = nil
     }
 
-    static func attributedString(for item: ClipboardItem) -> NSAttributedString {
-        if let base64 = item.richTextRTFBase64,
+    static func attributedString(
+        for item: ClipboardItem,
+        richText: (ClipboardItem) -> (rtfBase64: String?, html: String?)?
+    ) -> NSAttributedString {
+        let resolved = richText(item)
+        if let base64 = resolved?.rtfBase64 ?? item.richTextRTFBase64,
            let data = Data(base64Encoded: base64),
            let value = try? NSAttributedString(
                data: data,
@@ -359,7 +431,7 @@ private struct RichTextPreview: NSViewRepresentable {
            ) {
             return value
         }
-        if let html = item.richTextHTML,
+        if let html = resolved?.html ?? item.richTextHTML,
            let data = html.data(using: .utf8),
            let value = try? NSAttributedString(
                data: data,
@@ -399,12 +471,19 @@ final class PreviewRenderCache: @unchecked Sendable {
     }
 
     @MainActor
-    func richTextPreview(for item: ClipboardItem) -> NSAttributedString {
+    func richTextPreview(
+        for item: ClipboardItem,
+        richText: (ClipboardItem) -> (rtfBase64: String?, html: String?)? = {
+            ($0.richTextRTFBase64 != nil || $0.richTextHTML != nil)
+                ? ($0.richTextRTFBase64, $0.richTextHTML)
+                : nil
+        }
+    ) -> NSAttributedString {
         let key = item.id.uuidString as NSString
         if let preview = richTextPreviews.object(forKey: key) {
             return preview
         }
-        let preview = RichTextPreview.attributedString(for: item)
+        let preview = RichTextPreview.attributedString(for: item, richText: richText)
         richTextPreviews.setObject(preview, forKey: key)
         return preview
     }

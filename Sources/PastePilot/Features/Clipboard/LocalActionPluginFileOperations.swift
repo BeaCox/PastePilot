@@ -1,4 +1,5 @@
 import Foundation
+import PastePilotCore
 
 enum LocalActionPluginFileOperations {
     enum OperationError: LocalizedError, Equatable {

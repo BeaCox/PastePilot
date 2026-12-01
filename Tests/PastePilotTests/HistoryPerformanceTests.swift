@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Testing
+import PastePilotCore
 @testable import PastePilot
 
 // Run this suite on its own with:

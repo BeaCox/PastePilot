@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import PastePilotCore
 
 struct ClipboardAction: Identifiable {
     enum Effect {
@@ -15,6 +16,7 @@ struct ClipboardAction: Identifiable {
         case copyCachedImageFile(String)
         case copyFiles([URL])
         case copyRichText(UUID)
+        case copyRichTextHTML(UUID)
         case revealCachedImageFile(String)
         case revealFiles([URL])
         case quickLookCachedImageFile(String)
@@ -97,7 +99,8 @@ struct ClipboardAction: Identifiable {
         switch effect {
         case .copy,
              .copyImageMarkdown,
-             .copyOCRText:
+             .copyOCRText,
+             .copyRichTextHTML:
             return .clipboardText
         case .copyItem:
             return .clipboardItem
@@ -132,6 +135,7 @@ struct ClipboardAction: Identifiable {
              .copyCachedImageFile,
              .copyFiles,
              .copyRichText,
+             .copyRichTextHTML,
              .revealCachedImageFile,
              .revealFiles,
              .open:
@@ -200,6 +204,12 @@ enum ClipboardActionFactory {
                 actions.append(
                     ClipboardActionRegistry.copyHTML.action(
                         effect: .copy(html)
+                    )
+                )
+            } else if item.hasRichTextHTML {
+                actions.append(
+                    ClipboardActionRegistry.copyHTML.action(
+                        effect: .copyRichTextHTML(item.id)
                     )
                 )
             }
@@ -486,6 +496,19 @@ enum ClipboardActionFactory {
                     : "Rich text is no longer available".localized,
                 didCopy: didCopy
             )
+        case let .copyRichTextHTML(id):
+            guard let item = store.items.first(where: { $0.id == id }),
+                  let html = store.richText(for: item)?.html else {
+                return ClipboardActionResult(
+                    message: "Rich text is no longer available".localized,
+                    didCopy: false
+                )
+            }
+            store.copy(html)
+            return ClipboardActionResult(
+                message: "Copied: %@".localized(action.title),
+                didCopy: true
+            )
         case let .revealFiles(urls):
             let existingURLs = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
             guard !existingURLs.isEmpty else {
@@ -542,22 +565,6 @@ enum ClipboardActionFactory {
 }
 
 extension ContentKind {
-    var localizedTitle: String {
-        switch self {
-        case .file: "Files".localized
-        case .richText: "Rich Text".localized
-        case .image: "Image".localized
-        case .json: "JSON Data".localized
-        case .url: "URL".localized
-        case .color: "Color".localized
-        case .command: "Command".localized
-        case .error: "Error".localized
-        case .markdown: "Markdown".localized
-        case .code: "Code".localized
-        case .text: "Plain Text".localized
-        }
-    }
-
     var explanation: String {
         switch self {
         case .file: "Files detected. Copy, preview, or reveal them in Finder.".localized

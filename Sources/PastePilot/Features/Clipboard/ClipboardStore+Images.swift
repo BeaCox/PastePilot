@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import UniformTypeIdentifiers
+import PastePilotCore
 
 extension ClipboardStore {
     func captureImageFile(

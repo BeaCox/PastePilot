@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Testing
+import PastePilotCore
 @testable import PastePilot
 
 @Suite
@@ -859,5 +860,14 @@ struct ContentBehaviorTests {
         """
         let extracted = HTMLPlainTextExtractor.extractPlainText(from: html)
         #expect(extracted == "HTML & Plain—Text\nLine 1\nLine 2 'quoted'")
+    }
+
+    @Test
+    func contentAnalyzerDetectsTrailingSensitiveDataEvenInLargePayloads() {
+        let prefix = String(repeating: "plain line of text\n", count: 2_000)
+        let payload = prefix + "\nAPI_KEY=super-secret-value"
+        let analysis = ContentAnalyzer.analyze(payload)
+        #expect(analysis.kind == .text)
+        #expect(analysis.containsSensitiveData)
     }
 }

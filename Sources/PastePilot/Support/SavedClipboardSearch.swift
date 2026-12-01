@@ -1,4 +1,5 @@
 import Foundation
+import PastePilotCore
 
 struct SavedClipboardSearch: Codable, Equatable, Identifiable, Sendable {
     static let maximumCount = 24

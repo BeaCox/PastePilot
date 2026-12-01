@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Testing
 import UniformTypeIdentifiers
+import PastePilotCore
 @testable import PastePilot
 
 func makeTemporaryDirectory() throws -> URL {

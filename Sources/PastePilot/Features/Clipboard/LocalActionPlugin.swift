@@ -1,4 +1,5 @@
 import Foundation
+import PastePilotCore
 
 enum LocalPluginMatchType: String, Codable {
     case literal

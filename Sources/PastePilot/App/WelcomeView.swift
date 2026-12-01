@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import PastePilotCore
 
 struct WelcomeView: View {
     let shortcut: String

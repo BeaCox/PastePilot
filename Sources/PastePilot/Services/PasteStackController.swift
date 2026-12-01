@@ -1,4 +1,5 @@
 import Foundation
+import PastePilotCore
 
 @MainActor
 final class PasteStackController: ObservableObject {

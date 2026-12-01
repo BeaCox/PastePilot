@@ -1,4 +1,5 @@
 import Foundation
+import PastePilotCore
 
 extension ClipboardStore {
     func historyItemExportSource(for item: ClipboardItem) -> HistoryItemExportSource {
@@ -100,6 +101,8 @@ extension ClipboardStore {
         discardPendingImageSaves()
         let result = try historyRepository.restoreBackup(from: archiveURL)
         thumbnailCache.removeAllObjects()
+        previewImageCache.removeAllObjects()
+        cachedThumbnailKeysByFileName.removeAll()
         load()
         noticePoster.post(
             PastePilotNotice(
@@ -138,24 +141,39 @@ extension ClipboardStore {
     }
 
     private func imageByteCounts(for items: [ClipboardItem]) -> [String: Int64] {
-        byteCounts(
-            for: Set(items.compactMap(\.imageFileName)),
-            byteCount: imageStore.byteCount
-        )
+        var counts: [String: Int64] = [:]
+        var missing: Set<String> = []
+        for item in items {
+            guard let fileName = item.imageFileName else { continue }
+            if let known = item.imageByteCount {
+                counts[fileName] = Int64(known)
+                missing.remove(fileName)
+            } else if counts[fileName] == nil {
+                missing.insert(fileName)
+            }
+        }
+        for fileName in missing {
+            counts[fileName] = imageStore.byteCount(fileName: fileName)
+        }
+        return counts
     }
 
     private func textByteCounts(for items: [ClipboardItem]) -> [String: Int64] {
-        byteCounts(
-            for: Set(items.compactMap(\.contentFileName)),
-            byteCount: textStore.byteCount
-        )
-    }
-
-    private func byteCounts(
-        for fileNames: Set<String>,
-        byteCount: (String) -> Int64
-    ) -> [String: Int64] {
-        Dictionary(uniqueKeysWithValues: fileNames.map { ($0, byteCount($0)) })
+        var counts: [String: Int64] = [:]
+        var missing: Set<String> = []
+        for item in items {
+            guard let fileName = item.contentFileName else { continue }
+            if let known = item.contentByteCount {
+                counts[fileName] = Int64(known)
+                missing.remove(fileName)
+            } else if counts[fileName] == nil {
+                missing.insert(fileName)
+            }
+        }
+        for fileName in missing {
+            counts[fileName] = textStore.byteCount(fileName: fileName)
+        }
+        return counts
     }
 
     @discardableResult
@@ -217,18 +235,21 @@ extension ClipboardStore {
         return true
     }
 
-    func applyStorageLimit() {
+    func applyStorageLimit(removeOrphans: Bool = true) {
         guard settings.storageLimitMB > 0 else { return }
-        removeOrphanedImages()
-        removeOrphanedText()
+        if removeOrphans {
+            removeOrphanedImages()
+            removeOrphanedText()
+        }
         guard enforceStorageLimit() else { return }
         save()
     }
 
     func load() {
-        let result = historyRepository.load()
+        let result = historyRepository.load(includeHeavyPayloads: false)
         items = result.items
         let externalizedLoadedText = externalizeLoadedLargeTextContent()
+        var removedOrphans = false
         switch result.source {
         case .primary:
             if externalizedLoadedText {
@@ -236,11 +257,13 @@ extension ClipboardStore {
             }
             removeOrphanedImages()
             removeOrphanedText()
+            removedOrphans = true
         case .backup:
             logger.log("PastePilot recovered clipboard history from backup")
             save()
             removeOrphanedImages()
             removeOrphanedText()
+            removedOrphans = true
         case .unrecoverable:
             logger.log("PastePilot could not decode clipboard history or its backup")
         case .empty:
@@ -251,7 +274,7 @@ extension ClipboardStore {
             save()
         }
         purgeExpired()
-        applyStorageLimit()
+        applyStorageLimit(removeOrphans: !removedOrphans)
     }
 
     func externalizeLoadedLargeTextContent() -> Bool {
@@ -319,7 +342,14 @@ extension ClipboardStore {
     func deleteImageFile(for item: ClipboardItem) {
         markDeletedImageDigest(for: item)
         guard let fileName = item.imageFileName else { return }
-        thumbnailCache.removeObject(forKey: "\(fileName)-22" as NSString)
+        if let cachedKeys = cachedThumbnailKeysByFileName.removeValue(forKey: fileName) {
+            for cacheKey in cachedKeys {
+                thumbnailCache.removeObject(forKey: cacheKey as NSString)
+            }
+        } else {
+            thumbnailCache.removeObject(forKey: "\(fileName)-22" as NSString)
+        }
+        previewImageCache.removeObject(forKey: fileName as NSString)
         imageStore.delete(fileName: fileName)
     }
 
@@ -343,6 +373,12 @@ extension ClipboardStore {
         guard let digest = item.imageDigest else { return }
         imageSaveGeneration += 1
         deletedImageDigestGenerations[digest] = imageSaveGeneration
+        if deletedImageDigestGenerations.count > 512 {
+            let sorted = deletedImageDigestGenerations.sorted { $0.value > $1.value }
+            deletedImageDigestGenerations = Dictionary(
+                uniqueKeysWithValues: sorted.prefix(256).map { ($0.key, $0.value) }
+            )
+        }
     }
 
     func cancelOCR(for itemID: UUID) {

@@ -1,8 +1,9 @@
 import Foundation
+import PastePilotCore
 
 enum TextPreview {
     static let summaryCharacterLimit = 240
-    static let initialDetailCharacterLimit = 8_000
+    static let initialDetailCharacterLimit = TextClipping.initialDetailCharacterLimit
     static let detailLoadStep = 8_000
     static let maxInteractiveDetailCharacterLimit = 40_000
     static let detailCharacterLimit = initialDetailCharacterLimit
@@ -10,10 +11,7 @@ enum TextPreview {
     static let richTextPreviewByteLimit = 48_000
     static let jsonFormattingByteLimit = 32_000
 
-    struct Snippet: Equatable {
-        let text: String
-        let isTruncated: Bool
-    }
+    typealias Snippet = TextClipping.Snippet
 
     static func summary(
         for item: ClipboardItem,
@@ -80,28 +78,20 @@ enum TextPreview {
     }
 
     static func clippedText(from text: String, maxCharacters: Int) -> Snippet {
-        guard maxCharacters > 0 else {
-            return Snippet(text: "", isTruncated: !text.isEmpty)
-        }
-
-        var index = text.startIndex
-        var count = 0
-        while index < text.endIndex && count < maxCharacters {
-            index = text.index(after: index)
-            count += 1
-        }
-
-        return Snippet(
-            text: String(text[..<index]),
-            isTruncated: index < text.endIndex
-        )
+        TextClipping.clippedText(from: text, maxCharacters: maxCharacters)
     }
 
     static func shouldUsePlainTextFallback(forRichText item: ClipboardItem) -> Bool {
         guard item.kind == .richText else { return false }
+        let rtfByteCount = item.richTextRTFBase64?.utf8.count
+            ?? item.storedRichTextRTFByteCount
+            ?? 0
+        let htmlByteCount = item.richTextHTML?.utf8.count
+            ?? item.storedRichTextHTMLByteCount
+            ?? 0
         return item.content.utf8.count > richTextPreviewByteLimit
-            || (item.richTextRTFBase64?.utf8.count ?? 0) > richTextPreviewByteLimit
-            || (item.richTextHTML?.utf8.count ?? 0) > richTextPreviewByteLimit
+            || rtfByteCount > richTextPreviewByteLimit
+            || htmlByteCount > richTextPreviewByteLimit
     }
 
     static func canFormatJSON(_ text: String) -> Bool {

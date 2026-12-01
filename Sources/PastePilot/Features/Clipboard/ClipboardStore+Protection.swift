@@ -1,4 +1,5 @@
 import Foundation
+import PastePilotCore
 
 extension ClipboardStore {
     var hasProtectedItems: Bool {
@@ -52,7 +53,7 @@ extension ClipboardStore {
     func protect(_ id: UUID) async -> Bool {
         guard let original = items.first(where: { $0.id == id }),
               canProtect(original),
-              let fullContent = content(for: original) else {
+              content(for: original) != nil else {
             return false
         }
         let wasUnlocked = protectedHistoryVault.isUnlocked
@@ -60,14 +61,56 @@ extension ClipboardStore {
             if !protectedHistoryVault.isUnlocked {
                 _ = try await ensureProtectedHistoryUnlocked()
             }
-            guard let index = items.firstIndex(where: { $0.id == id }) else {
+            guard let index = items.firstIndex(where: { $0.id == id }),
+                  case let currentItem = items[index],
+                  canProtect(currentItem),
+                  let currentFullContent = content(for: currentItem) else {
                 if !wasUnlocked {
                     lockProtectedHistory(postsNotice: false)
                 }
                 return false
             }
             historyWriteQueue.flush()
-            items[index] = original.preparedForProtection(content: fullContent)
+            let resolvedRichText = richText(for: currentItem)
+            let resolvedRepresentations = pasteboardRepresentations(for: currentItem)
+            let hydratedItem = ClipboardItem(
+                id: currentItem.id,
+                content: currentItem.content,
+                kind: currentItem.kind,
+                createdAt: currentItem.createdAt,
+                isPinned: currentItem.isPinned,
+                pinnedOrder: currentItem.pinnedOrder,
+                containsSensitiveData: currentItem.containsSensitiveData,
+                sourceAppName: currentItem.sourceAppName,
+                sourceBundleIdentifier: currentItem.sourceBundleIdentifier,
+                imageFileName: currentItem.imageFileName,
+                imageWidth: currentItem.imageWidth,
+                imageHeight: currentItem.imageHeight,
+                imageByteCount: currentItem.imageByteCount,
+                imageDigest: currentItem.imageDigest,
+                imagePerceptualHash: currentItem.imagePerceptualHash,
+                imageSourceURL: currentItem.imageSourceURL,
+                imageOriginalPath: currentItem.imageOriginalPath,
+                linkMetadata: currentItem.linkMetadata,
+                detectedBarcodes: currentItem.detectedBarcodes,
+                filePaths: currentItem.filePaths,
+                richTextRTFBase64: resolvedRichText?.rtfBase64 ?? currentItem.richTextRTFBase64,
+                richTextHTML: resolvedRichText?.html ?? currentItem.richTextHTML,
+                pasteboardRepresentations: resolvedRepresentations.isEmpty
+                    ? currentItem.pasteboardRepresentations
+                    : resolvedRepresentations,
+                contentFileName: currentItem.contentFileName,
+                contentDigest: currentItem.contentDigest,
+                contentCharacterCount: currentItem.contentCharacterCount,
+                contentLineCount: currentItem.contentLineCount,
+                contentByteCount: currentItem.contentByteCount,
+                ocrText: currentItem.ocrText,
+                userTitle: currentItem.userTitle,
+                userNote: currentItem.userNote,
+                tags: currentItem.tags,
+                protectionState: currentItem.protectionState
+            )
+            items[index] = hydratedItem.preparedForProtection(content: currentFullContent)
             let itemsToSave = items
             let repository = historyRepository
             do {
@@ -76,11 +119,11 @@ extension ClipboardStore {
                 }.value
             } catch {
                 if let rollbackIndex = items.firstIndex(where: { $0.id == id }) {
-                    items[rollbackIndex] = original
+                    items[rollbackIndex] = currentItem
                 }
                 throw error
             }
-            deleteTextFile(for: original)
+            deleteTextFile(for: currentItem)
             do {
                 try await Task.detached(priority: .utility) {
                     try repository.securelyCompactDatabase()
@@ -172,7 +215,7 @@ extension ClipboardStore {
     }
 
     private func reloadItemsForProtectionState() {
-        items = historyRepository.load().items
+        items = historyRepository.load(includeHeavyPayloads: false).items
         sortItems()
     }
 }

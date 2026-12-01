@@ -23,9 +23,17 @@ let package = Package(
         )
     ],
     targets: [
+        .target(
+            name: "PastePilotCore",
+            dependencies: [
+                .product(name: "GRDB", package: "GRDB.swift")
+            ],
+            path: "Sources/PastePilotCore"
+        ),
         .executableTarget(
             name: "PastePilot",
             dependencies: [
+                "PastePilotCore",
                 .product(name: "GRDB", package: "GRDB.swift"),
                 .product(name: "Sparkle", package: "Sparkle")
             ],
@@ -38,6 +46,7 @@ let package = Package(
         .target(
             name: "PastePilotCLIKit",
             dependencies: [
+                "PastePilotCore",
                 .product(name: "GRDB", package: "GRDB.swift")
             ],
             path: "Sources/PastePilotCLIKit"
@@ -50,6 +59,7 @@ let package = Package(
         .testTarget(
             name: "PastePilotTests",
             dependencies: [
+                "PastePilotCore",
                 "PastePilot",
                 "PastePilotCLIKit",
                 .product(name: "GRDB", package: "GRDB.swift")

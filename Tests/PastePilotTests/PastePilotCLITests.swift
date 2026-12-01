@@ -3,6 +3,7 @@ import Foundation
 import GRDB
 import PastePilotCLIKit
 import Testing
+import PastePilotCore
 @testable import PastePilot
 
 @Suite(.serialized)
@@ -247,5 +248,43 @@ struct PastePilotCLITests {
         output = ""
         #expect(application.run(arguments: ["pastepilot", "unknown"]) == 64)
         #expect(errors.contains("Unknown command"))
+    }
+
+    @Test
+    func cliCopyReplaysPasteboardRepresentationsAndRichText() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let customType = NSPasteboard.PasteboardType("com.example.cli.custom")
+        let customData = Data("custom-cli-bytes".utf8)
+        let html = "<b>CLI Rich</b>"
+        let repItem = ClipboardItem(
+            content: "CLI Rich",
+            kind: .richText,
+            createdAt: Date(timeIntervalSince1970: 200),
+            richTextHTML: html,
+            pasteboardRepresentations: [
+                ClipboardPasteboardRepresentation(
+                    typeIdentifier: customType.rawValue,
+                    data: customData
+                )
+            ]
+        )
+        let richOnlyItem = ClipboardItem(
+            content: "Fallback Plain",
+            kind: .richText,
+            createdAt: Date(timeIntervalSince1970: 100),
+            richTextHTML: "<i>Only HTML</i>"
+        )
+        try HistoryRepository(dataDirectoryURL: directory).save([repItem, richOnlyItem])
+
+        let history = PastePilotCLIHistory(dataDirectoryURL: directory)
+        let pasteboard = NSPasteboard(name: .init("PastePilotCLIRichReplay-\(UUID().uuidString)"))
+
+        try history.copy("1", to: pasteboard)
+        #expect(pasteboard.data(forType: customType) == customData)
+
+        try history.copy("2", to: pasteboard)
+        #expect(pasteboard.string(forType: .html) == "<i>Only HTML</i>")
+        #expect(pasteboard.string(forType: .string) == "Fallback Plain")
     }
 }

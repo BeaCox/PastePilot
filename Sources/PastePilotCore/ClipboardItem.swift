@@ -1,7 +1,6 @@
 import Foundation
-import SwiftUI
 
-enum ContentKind: String, Codable, CaseIterable, Sendable {
+public enum ContentKind: String, Codable, CaseIterable, Sendable {
     case file
     case richText
     case image
@@ -14,7 +13,7 @@ enum ContentKind: String, Codable, CaseIterable, Sendable {
     case code
     case text
 
-    var symbol: String {
+    public var symbol: String {
         switch self {
         case .file: "doc.on.doc"
         case .richText: "textformat"
@@ -30,64 +29,103 @@ enum ContentKind: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    var accentColor: Color {
+    public var localizedTitle: String {
         switch self {
-        case .file: .cyan
-        case .richText: .mint
-        case .image: .purple
-        case .json: .blue
-        case .url: .green
-        case .color: .pink
-        case .command: .orange
-        case .error: .red
-        case .markdown: .teal
-        case .code: .indigo
-        case .text: .secondary.opacity(0.5)
+        case .file: "Files".localized
+        case .richText: "Rich Text".localized
+        case .image: "Image".localized
+        case .json: "JSON Data".localized
+        case .url: "URL".localized
+        case .color: "Color".localized
+        case .command: "Command".localized
+        case .error: "Error".localized
+        case .markdown: "Markdown".localized
+        case .code: "Code".localized
+        case .text: "Plain Text".localized
         }
     }
 }
 
-enum ClipboardProtectionState: String, Codable {
+public enum ClipboardProtectionState: String, Codable, Sendable {
     case unlocked
     case locked
 }
 
-struct ClipboardItem: Identifiable, Codable, Equatable {
-    let id: UUID
-    let content: String
-    let kind: ContentKind
-    let createdAt: Date
-    var isPinned: Bool
-    var pinnedOrder: Int?
-    var containsSensitiveData: Bool
-    let sourceAppName: String?
-    let sourceBundleIdentifier: String?
-    let imageFileName: String?
-    let imageWidth: Int?
-    let imageHeight: Int?
-    let imageByteCount: Int?
-    let imageDigest: String?
-    let imagePerceptualHash: String?
-    let imageSourceURL: String?
-    let imageOriginalPath: String?
-    var linkMetadata: LinkMetadata?
-    var detectedBarcodes: [DetectedBarcode]?
-    let filePaths: [String]?
-    let richTextRTFBase64: String?
-    let richTextHTML: String?
-    let pasteboardRepresentations: [ClipboardPasteboardRepresentation]?
-    let contentFileName: String?
-    let contentDigest: String?
-    let contentCharacterCount: Int?
-    let contentLineCount: Int?
-    let contentByteCount: Int?
-    var ocrText: String?
-    var userTitle: String?
-    var userNote: String?
-    var tags: [String]?
-    var protectionState: ClipboardProtectionState?
+public struct ClipboardItem: Identifiable, Codable, Equatable, Sendable {
+    public let id: UUID
+    public let content: String
+    public let kind: ContentKind
+    public let createdAt: Date
+    public var isPinned: Bool
+    public var pinnedOrder: Int?
+    public var containsSensitiveData: Bool
+    public let sourceAppName: String?
+    public let sourceBundleIdentifier: String?
+    public let imageFileName: String?
+    public let imageWidth: Int?
+    public let imageHeight: Int?
+    public let imageByteCount: Int?
+    public let imageDigest: String?
+    public let imagePerceptualHash: String?
+    public let imageSourceURL: String?
+    public let imageOriginalPath: String?
+    public var linkMetadata: LinkMetadata?
+    public var detectedBarcodes: [DetectedBarcode]?
+    public let filePaths: [String]?
+    public let richTextRTFBase64: String?
+    public let richTextHTML: String?
+    public let pasteboardRepresentations: [ClipboardPasteboardRepresentation]?
+    public var storedRichTextRTFByteCount: Int? = nil
+    public var storedRichTextHTMLByteCount: Int? = nil
+    public var storedPasteboardRepresentationsByteCount: Int? = nil
+    public let contentFileName: String?
+    public let contentDigest: String?
+    public let contentCharacterCount: Int?
+    public let contentLineCount: Int?
+    public let contentByteCount: Int?
+    public var ocrText: String?
+    public var userTitle: String?
+    public var userNote: String?
+    public var tags: [String]?
+    public var protectionState: ClipboardProtectionState?
 
-    init(
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case content
+        case kind
+        case createdAt
+        case isPinned
+        case pinnedOrder
+        case containsSensitiveData
+        case sourceAppName
+        case sourceBundleIdentifier
+        case imageFileName
+        case imageWidth
+        case imageHeight
+        case imageByteCount
+        case imageDigest
+        case imagePerceptualHash
+        case imageSourceURL
+        case imageOriginalPath
+        case linkMetadata
+        case detectedBarcodes
+        case filePaths
+        case richTextRTFBase64
+        case richTextHTML
+        case pasteboardRepresentations
+        case contentFileName
+        case contentDigest
+        case contentCharacterCount
+        case contentLineCount
+        case contentByteCount
+        case ocrText
+        case userTitle
+        case userNote
+        case tags
+        case protectionState
+    }
+
+    public init(
         id: UUID = UUID(),
         content: String,
         kind: ContentKind,
@@ -111,6 +149,9 @@ struct ClipboardItem: Identifiable, Codable, Equatable {
         richTextRTFBase64: String? = nil,
         richTextHTML: String? = nil,
         pasteboardRepresentations: [ClipboardPasteboardRepresentation]? = nil,
+        storedRichTextRTFByteCount: Int? = nil,
+        storedRichTextHTMLByteCount: Int? = nil,
+        storedPasteboardRepresentationsByteCount: Int? = nil,
         contentFileName: String? = nil,
         contentDigest: String? = nil,
         contentCharacterCount: Int? = nil,
@@ -147,6 +188,9 @@ struct ClipboardItem: Identifiable, Codable, Equatable {
         self.pasteboardRepresentations = pasteboardRepresentations?.isEmpty == true
             ? nil
             : pasteboardRepresentations
+        self.storedRichTextRTFByteCount = storedRichTextRTFByteCount
+        self.storedRichTextHTMLByteCount = storedRichTextHTMLByteCount
+        self.storedPasteboardRepresentationsByteCount = storedPasteboardRepresentationsByteCount
         self.contentFileName = contentFileName
         self.contentDigest = contentDigest
         self.contentCharacterCount = contentCharacterCount
@@ -159,63 +203,77 @@ struct ClipboardItem: Identifiable, Codable, Equatable {
         self.protectionState = protectionState
     }
 
-    var isImage: Bool {
+    public var isImage: Bool {
         kind == .image && imageFileName != nil
     }
 
-    var fileURLs: [URL] {
+    public var fileURLs: [URL] {
         (filePaths ?? []).map { URL(fileURLWithPath: $0) }
     }
 
-    var hasRichText: Bool {
-        richTextRTFBase64 != nil || richTextHTML != nil
+    public var hasDeferredRichText: Bool {
+        richTextRTFBase64 == nil
+            && richTextHTML == nil
+            && ((storedRichTextRTFByteCount ?? 0) > 0 || (storedRichTextHTMLByteCount ?? 0) > 0)
     }
 
-    var hasPasteboardRepresentations: Bool {
-        pasteboardRepresentations?.isEmpty == false
+    public var hasDeferredPasteboardRepresentations: Bool {
+        pasteboardRepresentations == nil && (storedPasteboardRepresentationsByteCount ?? 0) > 0
     }
 
-    var hasExternalContent: Bool {
+    public var hasRichText: Bool {
+        richTextRTFBase64 != nil || richTextHTML != nil || hasDeferredRichText
+    }
+
+    public var hasRichTextHTML: Bool {
+        richTextHTML != nil || (storedRichTextHTMLByteCount ?? 0) > 0
+    }
+
+    public var hasPasteboardRepresentations: Bool {
+        pasteboardRepresentations?.isEmpty == false || hasDeferredPasteboardRepresentations
+    }
+
+    public var hasExternalContent: Bool {
         contentFileName != nil
     }
 
-    var hasUserTitle: Bool {
+    public var hasUserTitle: Bool {
         userTitle?.isEmpty == false
     }
 
-    var hasUserNote: Bool {
+    public var hasUserNote: Bool {
         userNote?.isEmpty == false
     }
 
-    var hasTags: Bool {
+    public var hasTags: Bool {
         tags?.isEmpty == false
     }
 
-    var hasUserMetadata: Bool {
+    public var hasUserMetadata: Bool {
         hasUserTitle || hasUserNote
     }
 
-    var hasVisibleMetadata: Bool {
+    public var hasVisibleMetadata: Bool {
         hasUserMetadata || hasTags
     }
 
-    var hasDetectedBarcodes: Bool {
+    public var hasDetectedBarcodes: Bool {
         detectedBarcodes?.isEmpty == false
     }
 
-    var isProtected: Bool {
+    public var isProtected: Bool {
         protectionState != nil
     }
 
-    var isProtectedContentAvailable: Bool {
+    public var isProtectedContentAvailable: Bool {
         protectionState == .unlocked
     }
 
-    var requiresSensitiveContentReveal: Bool {
+    public var requiresSensitiveContentReveal: Bool {
         containsSensitiveData && !isProtected
     }
 
-    mutating func updateUserMetadata(
+    public mutating func updateUserMetadata(
         title: String?,
         note: String?,
         tags: [String]?
@@ -225,14 +283,14 @@ struct ClipboardItem: Identifiable, Codable, Equatable {
         self.tags = Self.normalizedTags(tags)
     }
 
-    mutating func inheritUserMetadata(from item: ClipboardItem?) {
+    public mutating func inheritUserMetadata(from item: ClipboardItem?) {
         guard let item else { return }
         userTitle = item.userTitle
         userNote = item.userNote
         tags = item.tags
     }
 
-    mutating func inheritEnrichment(from item: ClipboardItem?) {
+    public mutating func inheritEnrichment(from item: ClipboardItem?) {
         guard let item else { return }
         linkMetadata = item.linkMetadata
         detectedBarcodes = item.detectedBarcodes
@@ -244,7 +302,7 @@ struct ClipboardItem: Identifiable, Codable, Equatable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    static func normalizedTags(_ tags: [String]?) -> [String]? {
+    public static func normalizedTags(_ tags: [String]?) -> [String]? {
         guard let tags else { return nil }
         var seen = Set<String>()
         let normalized = tags.compactMap { tag -> String? in
@@ -258,16 +316,16 @@ struct ClipboardItem: Identifiable, Codable, Equatable {
     }
 }
 
-enum ClipboardHistoryOrdering {
-    static func newestFirst(_ items: [ClipboardItem]) -> [ClipboardItem] {
+public enum ClipboardHistoryOrdering {
+    public static func newestFirst(_ items: [ClipboardItem]) -> [ClipboardItem] {
         items.sorted(by: isNewer)
     }
 
-    static func pinnedFirst(_ items: [ClipboardItem]) -> [ClipboardItem] {
+    public static func pinnedFirst(_ items: [ClipboardItem]) -> [ClipboardItem] {
         pinnedItems(items) + newestFirst(items.filter { !$0.isPinned })
     }
 
-    static func pinnedItems(_ items: [ClipboardItem]) -> [ClipboardItem] {
+    public static func pinnedItems(_ items: [ClipboardItem]) -> [ClipboardItem] {
         items.filter(\.isPinned).sorted { lhs, rhs in
             switch (lhs.pinnedOrder, rhs.pinnedOrder) {
             case let (lhsOrder?, rhsOrder?) where lhsOrder != rhsOrder:
@@ -290,7 +348,7 @@ enum ClipboardHistoryOrdering {
     }
 }
 
-extension ClipboardItem {
+public extension ClipboardItem {
     func preparedForProtection(content fullContent: String) -> ClipboardItem {
         ClipboardItem(
             id: id,
@@ -331,9 +389,9 @@ extension ClipboardItem {
     func externalizedContent(fileName: String, digest: String? = nil) -> ClipboardItem {
         ClipboardItem(
             id: id,
-            content: TextPreview.clippedText(
+            content: TextClipping.clippedText(
                 from: content,
-                maxCharacters: TextPreview.initialDetailCharacterLimit
+                maxCharacters: TextClipping.initialDetailCharacterLimit
             ).text,
             kind: kind,
             createdAt: createdAt,

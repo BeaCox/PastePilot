@@ -1,4 +1,5 @@
 import SwiftUI
+import PastePilotCore
 
 struct PinnedItemsReorderView: View {
     let items: [ClipboardItem]

@@ -1,16 +1,16 @@
 import Foundation
 
-struct HistoryRepository: Sendable {
-    enum LoadSource {
+public struct HistoryRepository: Sendable {
+    public enum LoadSource: Sendable {
         case primary
         case backup
         case empty
         case unrecoverable
     }
 
-    struct LoadResult {
-        let items: [ClipboardItem]
-        let source: LoadSource
+    public struct LoadResult: Sendable {
+        public let items: [ClipboardItem]
+        public let source: LoadSource
     }
 
     private struct HistoryDocument: Codable {
@@ -20,13 +20,13 @@ struct HistoryRepository: Sendable {
         let items: [ClipboardItem]
     }
 
-    struct LegacyLoadResult {
-        let items: [ClipboardItem]
-        let source: LoadSource
+    public struct LegacyLoadResult: Sendable {
+        public let items: [ClipboardItem]
+        public let source: LoadSource
     }
 
-    let dataDirectoryURL: URL
-    let protectedHistoryVault: ProtectedHistoryVault
+    public let dataDirectoryURL: URL
+    public let protectedHistoryVault: ProtectedHistoryVault
     private let sqliteStore: SQLiteHistoryStore
 
     private var historyURL: URL {
@@ -45,7 +45,7 @@ struct HistoryRepository: Sendable {
         dataDirectoryURL.appendingPathComponent("text", isDirectory: true)
     }
 
-    init(
+    public init(
         dataDirectoryURL: URL,
         protectedHistoryVault: ProtectedHistoryVault = ProtectedHistoryVault()
     ) {
@@ -62,9 +62,10 @@ struct HistoryRepository: Sendable {
         )
     }
 
-    func load() -> LoadResult {
+    public func load(includeHeavyPayloads: Bool = true) -> LoadResult {
         do {
             return try sqliteStore.load(
+                includeHeavyPayloads: includeHeavyPayloads,
                 legacyLoader: loadLegacyHistory,
                 legacyNormalizer: normalizeLegacyItemsForSQLiteImport
             )
@@ -79,19 +80,29 @@ struct HistoryRepository: Sendable {
         }
     }
 
-    func save(_ items: [ClipboardItem]) throws {
+    public func save(_ items: [ClipboardItem]) throws {
         try sqliteStore.save(items)
     }
 
-    func matchingIDs(query: String) throws -> Set<UUID> {
+    public func richText(for itemID: UUID) throws -> (rtfBase64: String?, html: String?)? {
+        try sqliteStore.richText(for: itemID)
+    }
+
+    public func pasteboardRepresentations(
+        for itemID: UUID
+    ) throws -> [ClipboardPasteboardRepresentation] {
+        try sqliteStore.pasteboardRepresentations(for: itemID)
+    }
+
+    public func matchingIDs(query: String) throws -> Set<UUID> {
         try sqliteStore.matchingIDs(query: query)
     }
 
-    func securelyCompactDatabase() throws {
+    public func securelyCompactDatabase() throws {
         try sqliteStore.securelyCompactDatabase()
     }
 
-    func exportBackup(to archiveURL: URL) throws -> HistoryBackupResult {
+    public func exportBackup(to archiveURL: URL) throws -> HistoryBackupResult {
         try ensureSQLiteDatabaseExists()
         try sqliteStore.closeDatabase()
         return try HistoryBackupService(
@@ -99,7 +110,7 @@ struct HistoryRepository: Sendable {
         ).exportBackup(to: archiveURL)
     }
 
-    func restoreBackup(
+    public func restoreBackup(
         from archiveURL: URL,
         preRestoreBackupDirectoryURL: URL? = nil
     ) throws -> HistoryRestoreResult {
@@ -113,17 +124,25 @@ struct HistoryRepository: Sendable {
         )
     }
 
-    func estimatedHistoryByteCount(for items: [ClipboardItem]) -> Int64 {
+    public func estimatedHistoryByteCount(for items: [ClipboardItem]) -> Int64 {
         items.reduce(Int64(0)) { total, item in
             total + Self.estimatedItemByteCount(for: item)
         }
     }
 
-    static func estimatedItemByteCount(for item: ClipboardItem) -> Int64 {
+    public static func estimatedItemByteCount(for item: ClipboardItem) -> Int64 {
         var total: Int64 = 256
         total += Int64(item.content.utf8.count)
-        total += Int64(item.richTextRTFBase64?.utf8.count ?? 0)
-        total += Int64(item.richTextHTML?.utf8.count ?? 0)
+        total += Int64(
+            item.richTextRTFBase64?.utf8.count
+                ?? item.storedRichTextRTFByteCount
+                ?? 0
+        )
+        total += Int64(
+            item.richTextHTML?.utf8.count
+                ?? item.storedRichTextHTMLByteCount
+                ?? 0
+        )
         total += Int64(item.ocrText?.utf8.count ?? 0)
         total += Int64(item.userTitle?.utf8.count ?? 0)
         total += Int64(item.userNote?.utf8.count ?? 0)
@@ -141,11 +160,13 @@ struct HistoryRepository: Sendable {
             total += representations.reduce(Int64(0)) {
                 $0 + Int64($1.data.count + $1.typeIdentifier.utf8.count)
             }
+        } else if let storedByteCount = item.storedPasteboardRepresentationsByteCount {
+            total += Int64(storedByteCount)
         }
         return total
     }
 
-    func dataDirectoryByteCount() -> Int64 {
+    public func dataDirectoryByteCount() -> Int64 {
         Self.byteCount(of: dataDirectoryURL)
     }
 
@@ -238,7 +259,7 @@ struct HistoryRepository: Sendable {
     }
 }
 
-final class HistoryWriteQueue: @unchecked Sendable {
+public final class HistoryWriteQueue: @unchecked Sendable {
     private let repository: HistoryRepository
     private let debounceInterval: DispatchTimeInterval
     private let queue = DispatchQueue(
@@ -250,7 +271,7 @@ final class HistoryWriteQueue: @unchecked Sendable {
     private var pendingCompletions: [@Sendable (Error?) -> Void] = []
     private var scheduledGeneration = 0
 
-    init(
+    public init(
         repository: HistoryRepository,
         debounceInterval: DispatchTimeInterval = .milliseconds(150)
     ) {
@@ -259,7 +280,7 @@ final class HistoryWriteQueue: @unchecked Sendable {
         queue.setSpecific(key: queueKey, value: ())
     }
 
-    func save(
+    public func save(
         _ items: [ClipboardItem],
         completion: (@Sendable (Error?) -> Void)? = nil
     ) {
@@ -277,7 +298,7 @@ final class HistoryWriteQueue: @unchecked Sendable {
         }
     }
 
-    func flush() {
+    public func flush() {
         if DispatchQueue.getSpecific(key: queueKey) != nil {
             scheduledGeneration += 1
             writePending()

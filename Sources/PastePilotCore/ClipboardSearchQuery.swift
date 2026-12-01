@@ -1,15 +1,15 @@
 import Foundation
 
-struct ClipboardSearchQuery: Equatable, Sendable {
-    let rawValue: String
-    let terms: [String]
-    let kindFilters: Set<String>
-    let appFilters: [String]
-    let pinnedFilter: Bool?
-    let hasFilters: Set<String>
-    let tagFilters: [String]
+public struct ClipboardSearchQuery: Equatable, Sendable {
+    public let rawValue: String
+    public let terms: [String]
+    public let kindFilters: Set<String>
+    public let appFilters: [String]
+    public let pinnedFilter: Bool?
+    public let hasFilters: Set<String>
+    public let tagFilters: [String]
 
-    init(_ query: String) {
+    public init(_ query: String) {
         rawValue = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var parsedTerms: [String] = []
         var parsedKindFilters = Set<String>()
@@ -52,7 +52,7 @@ struct ClipboardSearchQuery: Equatable, Sendable {
         tagFilters = parsedTagFilters
     }
 
-    var isEmpty: Bool {
+    public var isEmpty: Bool {
         !hasSearchTerms
             && kindFilters.isEmpty
             && appFilters.isEmpty
@@ -61,24 +61,24 @@ struct ClipboardSearchQuery: Equatable, Sendable {
             && tagFilters.isEmpty
     }
 
-    var hasSearchTerms: Bool {
+    public var hasSearchTerms: Bool {
         !terms.isEmpty
     }
 
-    var searchText: String {
+    public var searchText: String {
         terms.joined(separator: " ")
     }
 
-    var canUseTrigramFullTextSearch: Bool {
+    public var canUseTrigramFullTextSearch: Bool {
         hasSearchTerms && terms.allSatisfy { $0.count >= 3 }
     }
 
-    func matches(_ text: String?) -> Bool {
+    public func matches(_ text: String?) -> Bool {
         guard let text, !text.isEmpty else { return false }
         return terms.allSatisfy { text.localizedCaseInsensitiveContains($0) }
     }
 
-    func matchesFilters(_ item: ClipboardItem) -> Bool {
+    public func matchesFilters(_ item: ClipboardItem) -> Bool {
         if !kindFilters.isEmpty {
             let candidates = kindCandidates(for: item.kind)
             let matchesKind = kindFilters.contains { filter in

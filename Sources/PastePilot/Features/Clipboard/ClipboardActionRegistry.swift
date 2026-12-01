@@ -1,4 +1,5 @@
 import Foundation
+import PastePilotCore
 
 struct ClipboardActionDefinition: Identifiable {
     let id: String

@@ -6,9 +6,13 @@ struct LocalizationTests {
     @Test
     func simplifiedChineseStringsCoverLocalizedSourceKeys() throws {
         let root = packageRootURL()
-        let sourceKeys = try localizedKeys(
+        let appKeys = try localizedKeys(
             under: root.appendingPathComponent("Sources/PastePilot")
         )
+        let coreKeys = try localizedKeys(
+            under: root.appendingPathComponent("Sources/PastePilotCore")
+        )
+        let sourceKeys = appKeys.union(coreKeys)
         let translatedKeys = try stringsFileKeys(
             at: root.appendingPathComponent(
                 "Sources/PastePilot/Resources/zh-Hans.lproj/Localizable.strings"

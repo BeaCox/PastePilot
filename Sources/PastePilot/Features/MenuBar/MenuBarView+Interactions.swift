@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
+import PastePilotCore
 
 extension MenuBarView {
     func selectFirstItem() {
@@ -19,7 +20,7 @@ extension MenuBarView {
         interactionState.reset()
         previewedID = nil
         notice = nil
-        historyItemFrames.removeAll(keepingCapacity: false)
+        historyItemFrameStore.clear()
     }
 
     func handlePanelHover(_ hovering: Bool) {

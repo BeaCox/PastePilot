@@ -1,4 +1,5 @@
 import AppKit
+import PastePilotCore
 
 enum MenuBarIconStyle: String, CaseIterable {
     case pastepilot

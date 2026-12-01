@@ -1,4 +1,5 @@
 import Foundation
+import PastePilotCore
 
 enum HistoryItemExportFormat: Equatable, Sendable {
     case plainText

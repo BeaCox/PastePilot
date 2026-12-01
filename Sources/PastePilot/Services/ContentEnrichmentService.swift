@@ -1,14 +1,8 @@
 import CoreGraphics
 import Darwin
 import Foundation
+import PastePilotCore
 import Vision
-
-struct LinkMetadata: Codable, Equatable, Sendable {
-    let title: String?
-    let summary: String?
-    let siteName: String?
-    let resolvedURL: String
-}
 
 protocol LinkMetadataService: Sendable {
     func metadata(for url: URL) async -> LinkMetadata?
@@ -40,10 +34,12 @@ final class URLSessionLinkMetadataService: LinkMetadataService, @unchecked Senda
         "x-amz-signature", "x-amz-credential"
     ]
     private let session: URLSession
+    private let ownsSession: Bool
 
     init(session: URLSession? = nil) {
         if let session {
             self.session = session
+            self.ownsSession = false
             return
         }
 
@@ -53,6 +49,13 @@ final class URLSessionLinkMetadataService: LinkMetadataService, @unchecked Senda
         configuration.timeoutIntervalForResource = 15
         configuration.waitsForConnectivity = false
         self.session = URLSession(configuration: configuration)
+        self.ownsSession = true
+    }
+
+    deinit {
+        if ownsSession {
+            session.invalidateAndCancel()
+        }
     }
 
     func metadata(for url: URL) async -> LinkMetadata? {
@@ -83,11 +86,7 @@ final class URLSessionLinkMetadataService: LinkMetadataService, @unchecked Senda
                     return nil
                 }
                 data.append(byte)
-                if byte == UInt8(ascii: ">"),
-                   data.count >= 7,
-                   String(decoding: data.suffix(12), as: UTF8.self)
-                    .lowercased()
-                    .contains("</head>") {
+                if byte == UInt8(ascii: ">"), Self.endsWithClosingHeadTag(data) {
                     break
                 }
             }
@@ -103,6 +102,26 @@ final class URLSessionLinkMetadataService: LinkMetadataService, @unchecked Senda
         let resolvedURL = response.url ?? url
         guard Self.isEligible(resolvedURL) else { return nil }
         return LinkMetadataHTMLParser.metadata(from: html, resolvedURL: resolvedURL)
+    }
+
+    private static func endsWithClosingHeadTag(_ data: Data) -> Bool {
+        let needle: [UInt8] = [0x3C, 0x2F, 0x68, 0x65, 0x61, 0x64, 0x3E] // </head>
+        let count = data.count
+        guard count >= needle.count else { return false }
+        let start = count - needle.count
+        return data.withUnsafeBytes { rawBuffer in
+            let bytes = rawBuffer.bindMemory(to: UInt8.self)
+            for offset in 0..<needle.count {
+                var byte = bytes[start + offset]
+                if byte >= 0x41 && byte <= 0x5A {
+                    byte &+= 0x20
+                }
+                if byte != needle[offset] {
+                    return false
+                }
+            }
+            return true
+        }
     }
 
     static func isEligible(_ url: URL) -> Bool {
@@ -310,11 +329,6 @@ enum LinkMetadataHTMLParser {
         guard !collapsed.isEmpty else { return nil }
         return String(collapsed.prefix(limit))
     }
-}
-
-struct DetectedBarcode: Codable, Equatable, Hashable, Sendable {
-    let payload: String
-    let symbology: String
 }
 
 enum DetectedBarcodePolicy {

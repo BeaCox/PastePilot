@@ -1,39 +1,60 @@
 import Foundation
 import GRDB
 
-extension SQLiteHistoryStore {
+public extension SQLiteHistoryStore {
     func matchingIDs(query: String) throws -> Set<UUID> {
         let searchQuery = ClipboardSearchQuery(query)
         guard searchQuery.hasSearchTerms else { return [] }
-        let dbQueue = try databaseQueue()
-        return try dbQueue.read { db in
-            guard try hasSearchIndex(db: db) else {
-                throw SQLiteHistoryError.searchUnavailable
-            }
-
-            let sql: String
-            let arguments: StatementArguments
-            if searchQuery.canUseTrigramFullTextSearch {
-                sql = "SELECT item_id FROM search_index WHERE body MATCH ?"
-                arguments = [Self.fullTextQuery(for: searchQuery)]
-            } else {
-                let clauses = Array(
-                    repeating: "lower(body) LIKE ? ESCAPE '\\'",
-                    count: searchQuery.terms.count
-                ).joined(separator: " AND ")
-                sql = """
-                    SELECT item_id FROM search_index
-                    WHERE \(clauses)
-                    """
-                arguments = StatementArguments(
-                    searchQuery.terms.map { Self.likePattern(for: $0.lowercased()) }
-                )
-            }
-
-            let ids = try String.fetchAll(db, sql: sql, arguments: arguments)
-            return Set(ids.compactMap(UUID.init(uuidString:)))
+        let dbPool = try databasePool()
+        return try dbPool.read { db in
+            try Self.matchingIDs(query: searchQuery, db: db)
         }
     }
+
+    static func matchingIDs(
+        query searchQuery: ClipboardSearchQuery,
+        db: Database
+    ) throws -> Set<UUID> {
+        guard searchQuery.hasSearchTerms else { return [] }
+        guard try hasSearchIndex(db: db) else {
+            throw SQLiteHistoryError.searchUnavailable
+        }
+
+        let sql: String
+        let arguments: StatementArguments
+        if searchQuery.canUseTrigramFullTextSearch {
+            sql = "SELECT item_id FROM search_index WHERE body MATCH ?"
+            arguments = [Self.fullTextQuery(for: searchQuery)]
+        } else {
+            let clauses = Array(
+                repeating: "lower(body) LIKE ? ESCAPE '\\'",
+                count: searchQuery.terms.count
+            ).joined(separator: " AND ")
+            sql = """
+                SELECT item_id FROM search_index
+                WHERE \(clauses)
+                """
+            arguments = StatementArguments(
+                searchQuery.terms.map { Self.likePattern(for: $0.lowercased()) }
+            )
+        }
+
+        let ids = try String.fetchAll(db, sql: sql, arguments: arguments)
+        return Set(ids.compactMap(UUID.init(uuidString:)))
+    }
+
+    static func hasSearchIndex(db: Database) throws -> Bool {
+        try String.fetchOne(
+            db,
+            sql: """
+                SELECT name FROM sqlite_master
+                WHERE type = 'table' AND name = 'search_index'
+                """
+        ) != nil
+    }
+}
+
+extension SQLiteHistoryStore {
 
     func refreshSearchIndex(
         for storedItem: StoredItem,
@@ -117,13 +138,7 @@ extension SQLiteHistoryStore {
     }
 
     func hasSearchIndex(db: Database) throws -> Bool {
-        try String.fetchOne(
-            db,
-            sql: """
-                SELECT name FROM sqlite_master
-                WHERE type = 'table' AND name = 'search_index'
-                """
-        ) != nil
+        try Self.hasSearchIndex(db: db)
     }
 
     func searchIndexItemIDs(db: Database) throws -> Set<String>? {

@@ -1,4 +1,5 @@
 import SwiftUI
+import PastePilotCore
 
 @main
 struct PastePilotApp: App {

@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Testing
+import PastePilotCore
 @testable import PastePilot
 
 @Suite(.serialized)

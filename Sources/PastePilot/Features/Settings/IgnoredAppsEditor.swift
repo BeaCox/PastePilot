@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import PastePilotCore
 
 private struct DiscoveredApp: Sendable {
     let id: String

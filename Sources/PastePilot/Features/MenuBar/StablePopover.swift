@@ -15,9 +15,31 @@ struct HistoryItemFramePreferenceKey: PreferenceKey {
     }
 }
 
+@MainActor
+final class HistoryItemFrameStore {
+    private var frames: [UUID: CGRect] = [:]
+    var onUpdate: (() -> Void)?
+
+    func frame(for id: UUID?) -> CGRect? {
+        guard let id else { return nil }
+        return frames[id]
+    }
+
+    func update(_ nextFrames: [UUID: CGRect]) {
+        guard frames != nextFrames else { return }
+        frames = nextFrames
+        onUpdate?()
+    }
+
+    func clear() {
+        frames.removeAll(keepingCapacity: false)
+    }
+}
+
 struct StablePopover<Content: View>: NSViewRepresentable {
     let isPresented: Bool
-    let anchorRect: CGRect?
+    let previewedID: UUID?
+    let frameStore: HistoryItemFrameStore
     var instantClose: Bool = false
     var animationEnabled: Bool = true
     @ViewBuilder let content: () -> Content
@@ -43,11 +65,22 @@ struct StablePopover<Content: View>: NSViewRepresentable {
                 coordinator.hosting = hosting
                 coordinator.popover?.contentViewController = hosting
             }
+            coordinator.anchorView = nsView
+            coordinator.frameStore = frameStore
+            coordinator.previewedID = previewedID
+            frameStore.onUpdate = { [weak coordinator] in
+                coordinator?.repositionIfShown()
+            }
             guard nsView.window != nil else { return }
 
-            let positioningRect = resolvedAnchorRect(in: nsView)
+            let positioningRect = Self.resolvedAnchorRect(
+                for: frameStore.frame(for: previewedID),
+                in: nsView
+            )
             if coordinator.popover?.isShown == true {
-                coordinator.popover?.positioningRect = positioningRect
+                if coordinator.popover?.positioningRect != positioningRect {
+                    coordinator.popover?.positioningRect = positioningRect
+                }
             } else {
                 coordinator.popover?.show(
                     relativeTo: positioningRect,
@@ -73,7 +106,10 @@ struct StablePopover<Content: View>: NSViewRepresentable {
         coordinator.close(animationEnabled: false, instantClose: true)
     }
 
-    private func resolvedAnchorRect(in view: NSView) -> NSRect {
+    fileprivate static func resolvedAnchorRect(
+        for anchorRect: CGRect?,
+        in view: NSView
+    ) -> NSRect {
         guard let anchorRect else { return view.bounds }
 
         let visibleRect = anchorRect.intersection(view.bounds)
@@ -106,12 +142,33 @@ struct StablePopover<Content: View>: NSViewRepresentable {
         return .maxX
     }
 
+    @MainActor
     final class Coordinator {
         var popover: NSPopover?
         var hosting: NSHostingController<Content>?
+        weak var anchorView: NSView?
+        weak var frameStore: HistoryItemFrameStore?
+        var previewedID: UUID?
 
-        @MainActor
+        func repositionIfShown() {
+            guard let popover, popover.isShown,
+                  let anchorView, anchorView.window != nil else {
+                return
+            }
+            let positioningRect = StablePopover.resolvedAnchorRect(
+                for: frameStore?.frame(for: previewedID),
+                in: anchorView
+            )
+            if popover.positioningRect != positioningRect {
+                popover.positioningRect = positioningRect
+            }
+        }
+
         func close(animationEnabled: Bool, instantClose: Bool) {
+            frameStore?.onUpdate = nil
+            frameStore = nil
+            anchorView = nil
+            previewedID = nil
             popover?.animates = animationEnabled && !instantClose
             popover?.close()
             popover?.contentViewController = nil

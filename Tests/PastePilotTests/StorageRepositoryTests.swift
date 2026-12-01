@@ -3,6 +3,7 @@ import Foundation
 import GRDB
 import Testing
 import UniformTypeIdentifiers
+import PastePilotCore
 @testable import PastePilot
 
 @Suite(.serialized)
@@ -735,6 +736,90 @@ struct StorageRepositoryTests {
             Issue.record("Expected unrecoverable history")
             return
         }
+    }
+
+    @Test
+    func repositoryLazyLoadDefersHeavyPayloadsPreservesChildrenAcrossMetadataEditsAndFetchesOnDemand() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let repository = HistoryRepository(dataDirectoryURL: directory)
+        let rtfBase64 = Data("{\\rtf1 Deferred}".utf8).base64EncodedString()
+        let html = "<strong>Deferred</strong>"
+        let customType = "com.example.deferred"
+        let customData = Data("payload-bytes".utf8)
+        let item = ClipboardItem(
+            content: "Deferred",
+            kind: .richText,
+            richTextRTFBase64: rtfBase64,
+            richTextHTML: html,
+            pasteboardRepresentations: [
+                ClipboardPasteboardRepresentation(
+                    itemIndex: 0,
+                    typeIdentifier: customType,
+                    data: customData
+                )
+            ]
+        )
+        try repository.save([item])
+
+        let lazyLoaded = try #require(
+            HistoryRepository(dataDirectoryURL: directory)
+                .load(includeHeavyPayloads: false)
+                .items
+                .first
+        )
+        #expect(lazyLoaded.richTextRTFBase64 == nil)
+        #expect(lazyLoaded.richTextHTML == nil)
+        #expect(lazyLoaded.pasteboardRepresentations == nil)
+        #expect(lazyLoaded.hasRichText)
+        #expect(lazyLoaded.hasRichTextHTML)
+        #expect(lazyLoaded.hasPasteboardRepresentations)
+        #expect(
+            HistoryRepository.estimatedItemByteCount(for: lazyLoaded)
+                == HistoryRepository.estimatedItemByteCount(for: item)
+        )
+
+        let fetchedRichText = try #require(try repository.richText(for: lazyLoaded.id))
+        #expect(fetchedRichText.rtfBase64 == rtfBase64)
+        #expect(fetchedRichText.html == html)
+        #expect(try repository.pasteboardRepresentations(for: lazyLoaded.id) == item.pasteboardRepresentations)
+
+        var updated = lazyLoaded
+        updated.updateUserMetadata(title: "Updated title", note: "Note", tags: ["rich"])
+        try repository.save([updated])
+
+        let hydrated = try #require(
+            HistoryRepository(dataDirectoryURL: directory)
+                .load(includeHeavyPayloads: true)
+                .items
+                .first
+        )
+        #expect(hydrated.userTitle == "Updated title")
+        #expect(hydrated.tags == ["rich"])
+        #expect(hydrated.richTextRTFBase64 == rtfBase64)
+        #expect(hydrated.richTextHTML == html)
+        #expect(hydrated.pasteboardRepresentations == item.pasteboardRepresentations)
+    }
+
+    @Test
+    func repositoryDeletesMoreThanSQLiteParameterLimitStaleItems() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let repository = HistoryRepository(dataDirectoryURL: directory)
+        let items = (0..<1_100).map { index in
+            ClipboardItem(
+                content: "bulk-stale-item-\(index)",
+                kind: .text,
+                createdAt: Date(timeIntervalSince1970: TimeInterval(index))
+            )
+        }
+        try repository.save(items)
+
+        let survivor = try #require(items.last)
+        try repository.save([survivor])
+
+        #expect(repository.load().items.map(\.id) == [survivor.id])
+        #expect(try repository.matchingIDs(query: "bulk-stale-item") == Set([survivor.id]))
     }
 
     private func writeLegacyArray(_ items: [ClipboardItem], to url: URL) throws {

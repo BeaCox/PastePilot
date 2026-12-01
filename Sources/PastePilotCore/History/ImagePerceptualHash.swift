@@ -1,14 +1,14 @@
 import CoreGraphics
 import Foundation
 
-enum ImagePerceptualHash {
+public enum ImagePerceptualHash {
     private static let sampleWidth = 9
     private static let sampleHeight = 8
     private static let version = "v1"
     private static let maximumHammingDistance = 5
     private static let maximumLuminanceDistance = 24
 
-    static func signature(for image: CGImage) -> String? {
+    public static func signature(for image: CGImage) -> String? {
         var pixels = [UInt8](
             repeating: 0,
             count: sampleWidth * sampleHeight
@@ -50,7 +50,7 @@ enum ImagePerceptualHash {
         )
     }
 
-    static func areSimilar(_ lhs: String?, _ rhs: String?) -> Bool {
+    public static func areSimilar(_ lhs: String?, _ rhs: String?) -> Bool {
         guard let lhs = parsed(lhs), let rhs = parsed(rhs) else { return false }
         return (lhs.hash ^ rhs.hash).nonzeroBitCount <= maximumHammingDistance
             && abs(lhs.luminance - rhs.luminance) <= maximumLuminanceDistance

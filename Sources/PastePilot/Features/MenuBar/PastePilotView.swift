@@ -1,4 +1,5 @@
 import SwiftUI
+import PastePilotCore
 
 enum PopoverKeyboardCommand {
     case moveUp
@@ -43,13 +44,15 @@ struct MenuBarView: View {
     @State var metadataNote = ""
     @State var metadataTags = ""
     @State var interactionState = MenuBarInteractionState()
-    @State var historyItemFrames: [UUID: CGRect] = [:]
+    @State var historyItemFrameStore = HistoryItemFrameStore()
+    @State var filterMemo = MenuBarFilterMemo()
     @State var previewClosesInstantly = false
     @FocusState var searchFocused: Bool
 
     var filteredItems: [ClipboardItem] {
-        MenuBarPopoverState.filteredItems(
+        filterMemo.filteredItems(
             from: store.items,
+            revision: store.itemsRevision,
             searchText: searchText,
             fullTextSearch: interactionState.fullTextSearch
         )

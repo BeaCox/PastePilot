@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import PastePilotCore
 
 struct MenuBarPopoverEmptyState: Equatable {
     let title: String
@@ -11,6 +12,37 @@ struct HistoryItemAccessibilityDescription: Equatable {
     let label: String
     let value: String
     let hint: String
+}
+
+@MainActor
+final class MenuBarFilterMemo {
+    private var lastRevision: UInt64?
+    private var lastSearchText: String?
+    private var lastFullTextSearch: FullTextSearchState?
+    private var cachedResult: [ClipboardItem] = []
+
+    func filteredItems(
+        from items: [ClipboardItem],
+        revision: UInt64,
+        searchText: String,
+        fullTextSearch: FullTextSearchState
+    ) -> [ClipboardItem] {
+        if lastRevision == revision,
+           lastSearchText == searchText,
+           lastFullTextSearch == fullTextSearch {
+            return cachedResult
+        }
+        let result = MenuBarPopoverState.filteredItems(
+            from: items,
+            searchText: searchText,
+            fullTextSearch: fullTextSearch
+        )
+        lastRevision = revision
+        lastSearchText = searchText
+        lastFullTextSearch = fullTextSearch
+        cachedResult = result
+        return result
+    }
 }
 
 enum MenuBarPopoverState {

@@ -1,20 +1,20 @@
 import Foundation
 
-struct ClipboardTextStore {
-    static let externalizationByteLimit = 64 * 1_024
+public struct ClipboardTextStore: Sendable {
+    public static let externalizationByteLimit = 64 * 1_024
     private static let searchChunkByteLimit = 64 * 1_024
 
-    let directoryURL: URL
+    public let directoryURL: URL
 
-    init(directoryURL: URL) {
+    public init(directoryURL: URL) {
         self.directoryURL = directoryURL
     }
 
-    func content(fileName: String) -> String? {
+    public func content(fileName: String) -> String? {
         try? String(contentsOf: url(fileName: fileName), encoding: .utf8)
     }
 
-    func content(
+    public func content(
         fileName: String,
         contains query: String,
         isCancelled: () -> Bool = { false }
@@ -26,7 +26,7 @@ struct ClipboardTextStore {
         )
     }
 
-    func content(
+    public func content(
         fileName: String,
         matching query: ClipboardSearchQuery,
         isCancelled: () -> Bool = { false }
@@ -70,7 +70,7 @@ struct ClipboardTextStore {
         }
     }
 
-    func prefix(fileName: String, maxCharacters: Int) -> String? {
+    public func prefix(fileName: String, maxCharacters: Int) -> String? {
         guard maxCharacters > 0 else { return "" }
         let url = url(fileName: fileName)
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
@@ -79,20 +79,20 @@ struct ClipboardTextStore {
         let byteLimit = maxCharacters * 4 + 4
         let data = handle.readData(ofLength: byteLimit)
         let decoded = String(decoding: data, as: UTF8.self)
-        return TextPreview.clippedText(
+        return TextClipping.clippedText(
             from: decoded,
             maxCharacters: maxCharacters
         ).text
     }
 
-    func byteCount(fileName: String) -> Int64 {
+    public func byteCount(fileName: String) -> Int64 {
         let attributes = try? FileManager.default.attributesOfItem(
             atPath: url(fileName: fileName).path
         )
         return (attributes?[.size] as? NSNumber)?.int64Value ?? 0
     }
 
-    func save(_ content: String, fileName: String) throws {
+    public func save(_ content: String, fileName: String) throws {
         try FileManager.default.createDirectory(
             at: directoryURL,
             withIntermediateDirectories: true
@@ -104,11 +104,11 @@ struct ClipboardTextStore {
         )
     }
 
-    func delete(fileName: String) {
+    public func delete(fileName: String) {
         try? FileManager.default.removeItem(at: url(fileName: fileName))
     }
 
-    func removeOrphans(retaining fileNames: Set<String>) {
+    public func removeOrphans(retaining fileNames: Set<String>) {
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: directoryURL,
             includingPropertiesForKeys: nil
@@ -125,8 +125,8 @@ struct ClipboardTextStore {
     }
 }
 
-enum ClipboardFullTextSearch {
-    static func matchingIDs(
+public enum ClipboardFullTextSearch {
+    public static func matchingIDs(
         query: String,
         targets: [(id: UUID, fileName: String)],
         textDirectoryURL: URL,
@@ -152,23 +152,43 @@ enum ClipboardFullTextSearch {
     }
 }
 
-struct ProcessedClipboardText {
-    let content: String
-    let fileName: String?
-    let characterCount: Int
-    let lineCount: Int
-    let byteCount: Int
-    let digest: String
-    let externalizationFailed: Bool
+public struct ProcessedClipboardText: Sendable {
+    public let content: String
+    public let fileName: String?
+    public let characterCount: Int
+    public let lineCount: Int
+    public let byteCount: Int
+    public let digest: String
+    public let externalizationFailed: Bool
+
+    public init(
+        content: String,
+        fileName: String?,
+        characterCount: Int,
+        lineCount: Int,
+        byteCount: Int,
+        digest: String,
+        externalizationFailed: Bool
+    ) {
+        self.content = content
+        self.fileName = fileName
+        self.characterCount = characterCount
+        self.lineCount = lineCount
+        self.byteCount = byteCount
+        self.digest = digest
+        self.externalizationFailed = externalizationFailed
+    }
 }
 
-final class ClipboardTextWriteQueue: @unchecked Sendable {
+public final class ClipboardTextWriteQueue: Sendable {
     private let queue = DispatchQueue(
         label: "PastePilot.TextWriteQueue",
         qos: .userInitiated
     )
 
-    func processAndSave(
+    public init() {}
+
+    public func processAndSave(
         _ content: String,
         id: UUID,
         textStore: ClipboardTextStore,
@@ -185,7 +205,7 @@ final class ClipboardTextWriteQueue: @unchecked Sendable {
         }
     }
 
-    static func process(
+    public static func process(
         _ content: String,
         id: UUID,
         textStore: ClipboardTextStore,
@@ -213,9 +233,9 @@ final class ClipboardTextWriteQueue: @unchecked Sendable {
         do {
             try textStore.save(content, fileName: fileName)
             return ProcessedClipboardText(
-                content: TextPreview.clippedText(
+                content: TextClipping.clippedText(
                     from: content,
-                    maxCharacters: TextPreview.initialDetailCharacterLimit
+                    maxCharacters: TextClipping.initialDetailCharacterLimit
                 ).text,
                 fileName: fileName,
                 characterCount: characterCount,

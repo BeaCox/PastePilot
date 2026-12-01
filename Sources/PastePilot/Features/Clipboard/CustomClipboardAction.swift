@@ -1,4 +1,5 @@
 import Foundation
+import PastePilotCore
 
 enum CustomClipboardActionScope: String, Codable, CaseIterable, Identifiable {
     case text

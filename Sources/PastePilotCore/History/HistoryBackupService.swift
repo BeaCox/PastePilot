@@ -1,15 +1,15 @@
 import Foundation
 import GRDB
 
-struct HistoryBackupResult: Equatable {
-    let archiveURL: URL
+public struct HistoryBackupResult: Equatable, Sendable {
+    public let archiveURL: URL
 }
 
-struct HistoryRestoreResult: Equatable {
-    let preRestoreBackupURL: URL
+public struct HistoryRestoreResult: Equatable, Sendable {
+    public let preRestoreBackupURL: URL
 }
 
-enum HistoryBackupError: LocalizedError {
+public enum HistoryBackupError: LocalizedError {
     case missingDatabase
     case missingManifest
     case invalidManifest
@@ -17,7 +17,7 @@ enum HistoryBackupError: LocalizedError {
     case invalidArchiveLayout(String)
     case archiveCommandFailed(String)
 
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case .missingDatabase:
             "History database is missing."
@@ -35,7 +35,7 @@ enum HistoryBackupError: LocalizedError {
     }
 }
 
-struct HistoryBackupService {
+public struct HistoryBackupService {
     private struct BackupManifest: Codable {
         static let archiveKind = "PastePilotBackup"
         static let currentSchemaVersion = 1
@@ -60,10 +60,10 @@ struct HistoryBackupService {
         static let sqliteSHM = "history.sqlite-shm"
     }
 
-    let dataDirectoryURL: URL
+    public let dataDirectoryURL: URL
     private let fileManager: FileManager
 
-    init(
+    public init(
         dataDirectoryURL: URL,
         fileManager: FileManager = .default
     ) {
@@ -71,7 +71,19 @@ struct HistoryBackupService {
         self.fileManager = fileManager
     }
 
-    func exportBackup(to archiveURL: URL) throws -> HistoryBackupResult {
+    public func exportBackup(to archiveURL: URL) throws -> HistoryBackupResult {
+        try exportBackup(to: archiveURL) { sourceDatabaseURL, destinationDatabaseURL in
+            try fileManager.copyItem(
+                at: sourceDatabaseURL,
+                to: destinationDatabaseURL
+            )
+        }
+    }
+
+    public func exportBackup(
+        to archiveURL: URL,
+        copyDatabase: (_ sourceDatabaseURL: URL, _ destinationDatabaseURL: URL) throws -> Void
+    ) throws -> HistoryBackupResult {
         let temporaryDirectory = try makeTemporaryDirectory()
         defer { try? fileManager.removeItem(at: temporaryDirectory) }
 
@@ -93,7 +105,14 @@ struct HistoryBackupService {
         )
 
         try writeManifest(to: backupRoot)
-        try copyDatabase(to: backupRoot)
+        let sourceDatabaseURL = dataDirectoryURL.appendingPathComponent(Path.database)
+        guard fileManager.fileExists(atPath: sourceDatabaseURL.path) else {
+            throw HistoryBackupError.missingDatabase
+        }
+        try copyDatabase(
+            sourceDatabaseURL,
+            backupRoot.appendingPathComponent(Path.database)
+        )
         try copyDirectoryContents(
             from: dataDirectoryURL.appendingPathComponent(
                 Path.images,
@@ -125,7 +144,7 @@ struct HistoryBackupService {
         return HistoryBackupResult(archiveURL: archiveURL)
     }
 
-    func restoreBackup(
+    public func restoreBackup(
         from archiveURL: URL,
         preRestoreBackupDirectoryURL: URL? = nil
     ) throws -> HistoryRestoreResult {
@@ -160,17 +179,6 @@ struct HistoryBackupService {
         try data.write(
             to: backupRoot.appendingPathComponent(Path.manifest),
             options: .atomic
-        )
-    }
-
-    private func copyDatabase(to backupRoot: URL) throws {
-        let source = dataDirectoryURL.appendingPathComponent(Path.database)
-        guard fileManager.fileExists(atPath: source.path) else {
-            throw HistoryBackupError.missingDatabase
-        }
-        try fileManager.copyItem(
-            at: source,
-            to: backupRoot.appendingPathComponent(Path.database)
         )
     }
 

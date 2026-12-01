@@ -3,6 +3,7 @@ import Foundation
 import GRDB
 import LocalAuthentication
 import Testing
+import PastePilotCore
 @testable import PastePilot
 
 private struct FixedProtectedHistoryKeyStore: ProtectedHistoryKeyStoring {
@@ -555,5 +556,105 @@ struct ProtectedHistoryTests {
                 includingPropertiesForKeys: nil
             ))?.isEmpty != false
         )
+    }
+
+    @Test @MainActor
+    func protectPreservesConcurrentMetadataEditsDuringAuthentication() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let suiteName = "PastePilotTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let vault = ProtectedHistoryVault(
+            keyStore: FixedProtectedHistoryKeyStore()
+        )
+        let authenticator = ControlledProtectedHistoryAuthenticator()
+        let store = ClipboardStore(
+            pasteboard: NSPasteboard(name: .init("ProtectedHistoryConcurrentEditTests")),
+            settings: AppSettings(defaults: defaults),
+            dataDirectoryURL: directory,
+            protectedHistoryVault: vault,
+            protectedHistoryAuthenticator: authenticator,
+            logger: SilentPastePilotLogger()
+        )
+        let item = ClipboardItem(
+            content: "secret-token-77",
+            kind: .text
+        )
+        store.items = [item]
+
+        let protectTask = Task {
+            await store.protect(item.id)
+        }
+        await authenticator.waitUntilAuthenticationStarts()
+        store.updateUserMetadata(
+            for: item.id,
+            title: "Updated while authenticating",
+            note: "Keep this note",
+            tags: ["prod"]
+        )
+        store.togglePinned(item.id)
+        await authenticator.succeed()
+
+        #expect(await protectTask.value)
+        let locked = try #require(store.items.first { $0.id == item.id })
+        #expect(locked.protectionState == .locked)
+        #expect(locked.isPinned)
+        #expect(locked.userTitle == "Updated while authenticating")
+        #expect(locked.userNote == "Keep this note")
+        #expect(locked.tags == ["prod"])
+    }
+
+    @Test @MainActor
+    func protectingLazyLoadedRichTextItemPreservesFormattingAndRepresentations() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let suiteName = "PastePilotTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let vault = ProtectedHistoryVault(
+            keyStore: FixedProtectedHistoryKeyStore()
+        )
+        let html = "<b>Protected Rich Text</b>"
+        let representation = ClipboardPasteboardRepresentation(
+            typeIdentifier: "public.html",
+            data: Data(html.utf8)
+        )
+        let original = ClipboardItem(
+            content: "Protected Rich Text",
+            kind: .richText,
+            richTextHTML: html,
+            pasteboardRepresentations: [representation]
+        )
+        try HistoryRepository(
+            dataDirectoryURL: directory,
+            protectedHistoryVault: vault
+        ).save([original])
+
+        let store = ClipboardStore(
+            pasteboard: NSPasteboard(name: .init("ProtectedLazyProtectTests")),
+            settings: AppSettings(defaults: defaults),
+            dataDirectoryURL: directory,
+            protectedHistoryVault: vault,
+            protectedHistoryAuthenticator: ControlledProtectedHistoryAuthenticator(),
+            logger: SilentPastePilotLogger()
+        )
+        let lazyItem = try #require(store.items.first)
+        #expect(lazyItem.richTextHTML == nil)
+        #expect(lazyItem.pasteboardRepresentations == nil)
+
+        try vault.unlock(timeout: 60)
+        #expect(await store.protect(original.id))
+
+        try vault.unlock(timeout: 60)
+        let unlocked = try #require(
+            HistoryRepository(
+                dataDirectoryURL: directory,
+                protectedHistoryVault: vault
+            ).load(includeHeavyPayloads: false).items.first
+        )
+        #expect(unlocked.protectionState == .unlocked)
+        #expect(unlocked.richTextHTML == html)
+        #expect(unlocked.pasteboardRepresentations == [representation])
     }
 }

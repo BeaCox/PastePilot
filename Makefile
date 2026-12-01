@@ -16,7 +16,7 @@ TEST_SCRATCH_FLAG := $(if $(TEST_SCRATCH_PATH),--scratch-path "$(TEST_SCRATCH_PA
 SWIFT_BUILD_SANDBOX_FLAGS ?= --disable-sandbox
 SWIFT_TEST_SANDBOX_FLAGS ?= --disable-sandbox
 SWIFT_TEST_PARALLEL_FLAGS ?= --no-parallel
-SWIFT_CONCURRENCY_FLAGS ?= -Xswiftc -warn-concurrency -Xswiftc -strict-concurrency=targeted
+SWIFT_CONCURRENCY_FLAGS ?= -Xswiftc -warn-concurrency -Xswiftc -strict-concurrency=complete
 TEST_FLAGS := --enable-swift-testing \
 	-Xswiftc -F -Xswiftc "$(TESTING_FRAMEWORK_DIR)" \
 	-Xlinker -F -Xlinker "$(TESTING_FRAMEWORK_DIR)" \

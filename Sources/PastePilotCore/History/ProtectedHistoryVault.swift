@@ -1,15 +1,16 @@
 import CryptoKit
 import Foundation
 import LocalAuthentication
+import os
 import Security
 
-enum ProtectedHistoryError: LocalizedError {
+public enum ProtectedHistoryError: LocalizedError {
     case authenticationUnavailable
     case keychain(OSStatus)
     case locked
     case invalidPayload
 
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case .authenticationUnavailable:
             "This Mac cannot authenticate access to protected history.".localized
@@ -23,15 +24,17 @@ enum ProtectedHistoryError: LocalizedError {
     }
 }
 
-protocol ProtectedHistoryKeyStoring: Sendable {
+public protocol ProtectedHistoryKeyStoring: Sendable {
     func loadOrCreateKey(authenticationContext: LAContext?) throws -> Data
 }
 
-struct KeychainProtectedHistoryKeyStore: ProtectedHistoryKeyStoring {
+public struct KeychainProtectedHistoryKeyStore: ProtectedHistoryKeyStoring {
     private let service = "com.beacox.PastePilot.protected-history"
     private let account = "encryption-key-v1"
 
-    func loadOrCreateKey(authenticationContext: LAContext?) throws -> Data {
+    public init() {}
+
+    public func loadOrCreateKey(authenticationContext: LAContext?) throws -> Data {
         var lookup: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -79,24 +82,42 @@ struct KeychainProtectedHistoryKeyStore: ProtectedHistoryKeyStoring {
     }
 }
 
-final class ProtectedHistoryVault: @unchecked Sendable {
-    private let keyStore: any ProtectedHistoryKeyStoring
-    private let lock = NSLock()
-    private var keyData: Data?
-    private var expiresAt: Date?
+public final class ProtectedHistoryVault: Sendable {
+    private struct State: Sendable {
+        var keyData: Data?
+        var expiresAt: Date?
 
-    init(keyStore: any ProtectedHistoryKeyStoring = KeychainProtectedHistoryKeyStore()) {
-        self.keyStore = keyStore
-    }
+        mutating func discardExpiredKey() {
+            guard let expiresAt, expiresAt <= Date() else { return }
+            zeroAndClearKeyData()
+        }
 
-    var isUnlocked: Bool {
-        lock.withLock {
-            discardExpiredKey()
-            return keyData != nil
+        mutating func zeroAndClearKeyData() {
+            if var data = keyData {
+                keyData = nil
+                if !data.isEmpty {
+                    data.resetBytes(in: 0..<data.count)
+                }
+            }
+            expiresAt = nil
         }
     }
 
-    func unlock(
+    private let keyStore: any ProtectedHistoryKeyStoring
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    public init(keyStore: any ProtectedHistoryKeyStoring = KeychainProtectedHistoryKeyStore()) {
+        self.keyStore = keyStore
+    }
+
+    public var isUnlocked: Bool {
+        state.withLock { state in
+            state.discardExpiredKey()
+            return state.keyData != nil
+        }
+    }
+
+    public func unlock(
         timeout: TimeInterval,
         authenticationContext: LAContext? = nil
     ) throws {
@@ -104,19 +125,20 @@ final class ProtectedHistoryVault: @unchecked Sendable {
             authenticationContext: authenticationContext
         )
         guard key.count == 32 else { throw ProtectedHistoryError.invalidPayload }
-        lock.withLock {
-            keyData = key
-            expiresAt = timeout > 0 ? Date().addingTimeInterval(timeout) : nil
+        state.withLock { state in
+            state.zeroAndClearKeyData()
+            state.keyData = key
+            state.expiresAt = timeout > 0 ? Date().addingTimeInterval(timeout) : nil
         }
     }
 
-    func lockVault() {
-        lock.withLock {
-            zeroAndClearKeyData()
+    public func lockVault() {
+        state.withLock { state in
+            state.zeroAndClearKeyData()
         }
     }
 
-    func encrypt(_ plaintext: Data) throws -> Data {
+    public func encrypt(_ plaintext: Data) throws -> Data {
         let key = try symmetricKey()
         let sealed = try AES.GCM.seal(plaintext, using: key)
         guard let combined = sealed.combined else {
@@ -125,7 +147,7 @@ final class ProtectedHistoryVault: @unchecked Sendable {
         return combined
     }
 
-    func decrypt(_ ciphertext: Data) throws -> Data {
+    public func decrypt(_ ciphertext: Data) throws -> Data {
         let key = try symmetricKey()
         do {
             let box = try AES.GCM.SealedBox(combined: ciphertext)
@@ -136,33 +158,22 @@ final class ProtectedHistoryVault: @unchecked Sendable {
     }
 
     private func symmetricKey() throws -> SymmetricKey {
-        try lock.withLock {
-            discardExpiredKey()
-            guard let keyData else { throw ProtectedHistoryError.locked }
+        try state.withLock { state in
+            state.discardExpiredKey()
+            guard let keyData = state.keyData else { throw ProtectedHistoryError.locked }
             return SymmetricKey(data: keyData)
         }
     }
-
-    private func discardExpiredKey() {
-        guard let expiresAt, expiresAt <= Date() else { return }
-        zeroAndClearKeyData()
-    }
-
-    private func zeroAndClearKeyData() {
-        if var data = keyData, !data.isEmpty {
-            data.resetBytes(in: 0..<data.count)
-        }
-        keyData = nil
-        expiresAt = nil
-    }
 }
 
-protocol ProtectedHistoryAuthenticating: Sendable {
+public protocol ProtectedHistoryAuthenticating: Sendable {
     func authenticate() async throws -> LAContext
 }
 
-struct ProtectedHistoryAuthenticator: ProtectedHistoryAuthenticating {
-    func authenticate() async throws -> LAContext {
+public struct ProtectedHistoryAuthenticator: ProtectedHistoryAuthenticating {
+    public init() {}
+
+    public func authenticate() async throws -> LAContext {
         let context = LAContext()
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {

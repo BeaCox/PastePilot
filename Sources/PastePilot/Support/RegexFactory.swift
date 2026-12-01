@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 enum RegexFactory {
     static func make(
@@ -14,16 +15,19 @@ enum RegexFactory {
     }
 }
 
-final class BoundedRegexCache: @unchecked Sendable {
-    private struct Key: Hashable {
+final class BoundedRegexCache: Sendable {
+    private struct Key: Hashable, Sendable {
         let pattern: String
         let optionsRawValue: UInt
     }
 
-    private let lock = NSLock()
+    private struct State: @unchecked Sendable {
+        var storage: [Key: NSRegularExpression] = [:]
+        var insertionOrder: [Key] = []
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
     private let capacity: Int
-    private var storage: [Key: NSRegularExpression] = [:]
-    private var insertionOrder: [Key] = []
 
     init(capacity: Int = 256) {
         self.capacity = max(1, capacity)
@@ -34,20 +38,20 @@ final class BoundedRegexCache: @unchecked Sendable {
         options: NSRegularExpression.Options = []
     ) -> NSRegularExpression? {
         let key = Key(pattern: pattern, optionsRawValue: options.rawValue)
-        if let cached = lock.withLock({ storage[key] }) {
+        if let cached = state.withLock({ $0.storage[key] }) {
             return cached
         }
         guard let compiled = try? NSRegularExpression(pattern: pattern, options: options) else {
             return nil
         }
-        lock.withLock {
-            if storage[key] == nil {
-                if insertionOrder.count >= capacity, !insertionOrder.isEmpty {
-                    let evicted = insertionOrder.removeFirst()
-                    storage.removeValue(forKey: evicted)
+        state.withLock { state in
+            if state.storage[key] == nil {
+                if state.insertionOrder.count >= capacity, !state.insertionOrder.isEmpty {
+                    let evicted = state.insertionOrder.removeFirst()
+                    state.storage.removeValue(forKey: evicted)
                 }
-                storage[key] = compiled
-                insertionOrder.append(key)
+                state.storage[key] = compiled
+                state.insertionOrder.append(key)
             }
         }
         return compiled

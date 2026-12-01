@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import PastePilotCore
 
 struct RetainedRichTextPayload {
     let rtfBase64: String?
@@ -87,7 +88,9 @@ extension ClipboardStore {
 
         pasteboardCaptureQueue.capture(
             pasteboard: pasteboard,
-            changeCount: changeCount
+            changeCount: changeCount,
+            ignoredBundleIdentifiers: settings.ignoredBundleIdentifierSet,
+            userSensitivePatterns: settings.userSensitivePatterns
         ) { [weak self] snapshot in
             Task { @MainActor in
                 guard let self else { return }
@@ -132,14 +135,16 @@ extension ClipboardStore {
                 plainText: plainText,
                 source: source,
                 pasteboardChangeCount: snapshot.changeCount,
-                pasteboardRepresentations: snapshot.pasteboardRepresentations
+                pasteboardRepresentations: snapshot.pasteboardRepresentations,
+                precomputedAnalysis: snapshot.precomputedAnalysis
             )
         case .text(let content):
             captureText(
                 content,
                 source: source,
                 pasteboardChangeCount: snapshot.changeCount,
-                pasteboardRepresentations: snapshot.pasteboardRepresentations
+                pasteboardRepresentations: snapshot.pasteboardRepresentations,
+                precomputedAnalysis: snapshot.precomputedAnalysis
             )
         case .none:
             return
@@ -150,7 +155,8 @@ extension ClipboardStore {
         _ content: String,
         source: (name: String?, bundleIdentifier: String?),
         pasteboardChangeCount: Int? = nil,
-        pasteboardRepresentations: [ClipboardPasteboardRepresentation] = []
+        pasteboardRepresentations: [ClipboardPasteboardRepresentation] = [],
+        precomputedAnalysis: AnalysisResult? = nil
     ) {
         let trimmedContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedContent.isEmpty else {
@@ -161,13 +167,13 @@ extension ClipboardStore {
             return
         }
         guard items.first?.content != content else { return }
+        guard !isIgnored(bundleIdentifier: source.bundleIdentifier) else { return }
 
         let userPatterns = settings.userSensitivePatterns
-        let analysis = ContentAnalyzer.analyze(
+        let analysis = precomputedAnalysis ?? ContentAnalyzer.analyze(
             trimmedContent,
             userPatterns: userPatterns
         )
-        guard !isIgnored(bundleIdentifier: source.bundleIdentifier) else { return }
         guard let storageResult = sensitiveContentStorageResult(
             content: content,
             kind: analysis.kind,
@@ -293,7 +299,8 @@ extension ClipboardStore {
         plainText: String,
         source: (name: String?, bundleIdentifier: String?),
         pasteboardChangeCount: Int? = nil,
-        pasteboardRepresentations: [ClipboardPasteboardRepresentation] = []
+        pasteboardRepresentations: [ClipboardPasteboardRepresentation] = [],
+        precomputedAnalysis: AnalysisResult? = nil
     ) -> Bool {
         guard !isIgnored(bundleIdentifier: source.bundleIdentifier) else { return true }
         let rtfBase64 = rtfData?.base64EncodedString()
@@ -303,16 +310,25 @@ extension ClipboardStore {
         )
         let userPatterns = settings.userSensitivePatterns
         let trimmedPlainText = plainText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let kind = payload.hasFormatting
-            ? ContentKind.richText
-            : ContentAnalyzer.analyze(
+        let fallbackAnalysis = payload.hasFormatting
+            ? nil
+            : (precomputedAnalysis ?? ContentAnalyzer.analyze(
                 trimmedPlainText,
                 userPatterns: userPatterns
-            ).kind
-        let containsSensitiveData = ContentAnalyzer.containsSensitiveData(
-            plainText,
-            userPatterns: userPatterns
-        )
+            ))
+        let kind = fallbackAnalysis?.kind ?? ContentKind.richText
+        let sensitivityAnalysis = fallbackAnalysis ?? precomputedAnalysis
+        let containsSensitiveData: Bool
+        if let sensitivityAnalysis, sensitivityAnalysis.containsSensitiveData {
+            containsSensitiveData = true
+        } else if sensitivityAnalysis != nil, plainText == trimmedPlainText {
+            containsSensitiveData = false
+        } else {
+            containsSensitiveData = ContentAnalyzer.containsSensitiveData(
+                plainText,
+                userPatterns: userPatterns
+            )
+        }
         guard items.first?.content != plainText
                 || items.first?.richTextRTFBase64 != payload.rtfBase64
                 || items.first?.richTextHTML != payload.html else {
@@ -473,7 +489,10 @@ extension ClipboardStore {
         let inheritedItem = duplicateItems.first
         let wasPinned = inheritedItem?.isPinned ?? false
         duplicateItems.forEach(deleteStoredResources)
-        items.removeAll(where: duplicate)
+        if !duplicateItems.isEmpty {
+            let duplicateIDs = Set(duplicateItems.map(\.id))
+            items.removeAll { duplicateIDs.contains($0.id) }
+        }
         var item = make(wasPinned)
         item.pinnedOrder = inheritedItem?.pinnedOrder
         item.inheritUserMetadata(from: inheritedItem)
@@ -490,8 +509,8 @@ extension ClipboardStore {
         matches content: String,
         digest: String
     ) -> Bool {
-        if item.contentDigest == digest {
-            return true
+        if let existingDigest = item.contentDigest {
+            return existingDigest == digest
         }
         if let fileName = item.contentFileName {
             return textStore.content(fileName: fileName) == content

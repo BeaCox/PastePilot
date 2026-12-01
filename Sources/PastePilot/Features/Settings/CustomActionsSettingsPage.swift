@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
+import PastePilotCore
 
 struct CustomActionsSettingsPage: View {
     @ObservedObject var settings: AppSettings

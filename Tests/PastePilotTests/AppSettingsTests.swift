@@ -462,4 +462,34 @@ struct AppSettingsTests {
                 == AppSettings.defaultSensitiveContentStoragePolicy
         )
     }
+
+    @Test @MainActor
+    func cachedDerivedPropertiesRefreshOnMutationsAndReset() throws {
+        let suiteName = "PastePilotTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.userSensitivePatterns.isEmpty)
+        #expect(settings.ignoredBundleIdentifierSet.isEmpty)
+        #expect(settings.availableCustomClipboardActions.isEmpty)
+
+        settings.customSensitivePatterns = "secret-alpha\nregex:token-[0-9]+"
+        settings.ignoredBundleIdentifiers = "com.apple.Terminal\n com.example.App "
+        let action = CustomClipboardAction(
+            title: "Wrap",
+            template: "[{{content}}]"
+        )
+        settings.customClipboardActions = [action]
+
+        #expect(settings.userSensitivePatterns.count == 2)
+        #expect(settings.ignoredBundleIdentifierSet == ["com.apple.Terminal", "com.example.App"])
+        #expect(settings.availableCustomClipboardActions == [action])
+
+        settings.reset()
+        #expect(settings.userSensitivePatterns.isEmpty)
+        #expect(settings.ignoredBundleIdentifierSet.isEmpty)
+        #expect(settings.availableCustomClipboardActions.isEmpty)
+    }
 }

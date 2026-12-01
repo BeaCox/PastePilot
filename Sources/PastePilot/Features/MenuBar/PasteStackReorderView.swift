@@ -1,4 +1,5 @@
 import SwiftUI
+import PastePilotCore
 
 struct PasteStackReorderView: View {
     let items: [ClipboardItem]

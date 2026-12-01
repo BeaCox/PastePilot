@@ -1,6 +1,7 @@
 import AppIntents
 import AppKit
 import Foundation
+import PastePilotCore
 
 @MainActor
 enum PastePilotAppIntents {
@@ -126,10 +127,10 @@ struct PastePilotClipboardItemEntity: AppEntity, Hashable, Sendable {
         )
     }
 
-    static var typeDisplayRepresentation = TypeDisplayRepresentation(
+    static let typeDisplayRepresentation = TypeDisplayRepresentation(
         name: "Clipboard Item"
     )
-    static var defaultQuery = PastePilotClipboardItemQuery()
+    static let defaultQuery = PastePilotClipboardItemQuery()
 
     var displayRepresentation: DisplayRepresentation {
         DisplayRepresentation(title: "\(title)", subtitle: "\(subtitle)")
@@ -176,10 +177,10 @@ struct PastePilotActionEntity: AppEntity, Hashable, Sendable {
     let title: String
     let detail: String
 
-    static var typeDisplayRepresentation = TypeDisplayRepresentation(
+    static let typeDisplayRepresentation = TypeDisplayRepresentation(
         name: "PastePilot Action"
     )
-    static var defaultQuery = PastePilotActionQuery()
+    static let defaultQuery = PastePilotActionQuery()
 
     var displayRepresentation: DisplayRepresentation {
         DisplayRepresentation(title: "\(title)", subtitle: "\(detail)")
@@ -209,11 +210,11 @@ struct PastePilotActionQuery: EntityQuery {
 }
 
 struct GetSelectedClipboardItemIntent: AppIntent {
-    static var title: LocalizedStringResource = "Get Selected Clipboard Item"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Get Selected Clipboard Item"
+    static let description = IntentDescription(
         "Returns the item currently selected in PastePilot."
     )
-    static var openAppWhenRun = false
+    static let openAppWhenRun = false
 
     func perform() async throws -> some IntentResult & ReturnsValue<PastePilotClipboardItemEntity> {
         let entity = try await MainActor.run {
@@ -233,11 +234,11 @@ struct GetSelectedClipboardItemIntent: AppIntent {
 }
 
 struct GetClipboardItemByIndexIntent: AppIntent {
-    static var title: LocalizedStringResource = "Get Clipboard Item by Index"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Get Clipboard Item by Index"
+    static let description = IntentDescription(
         "Returns a PastePilot history item using its one-based index."
     )
-    static var openAppWhenRun = false
+    static let openAppWhenRun = false
 
     @Parameter(title: "Index", default: 1)
     var index: Int
@@ -266,11 +267,11 @@ struct GetClipboardItemByIndexIntent: AppIntent {
 }
 
 struct CopyClipboardItemIntent: AppIntent {
-    static var title: LocalizedStringResource = "Copy Clipboard Item"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Copy Clipboard Item"
+    static let description = IntentDescription(
         "Copies a PastePilot history item to the system clipboard."
     )
-    static var openAppWhenRun = false
+    static let openAppWhenRun = false
 
     @Parameter(title: "Item")
     var item: PastePilotClipboardItemEntity
@@ -296,11 +297,11 @@ struct CopyClipboardItemIntent: AppIntent {
 }
 
 struct DeleteClipboardItemIntent: AppIntent {
-    static var title: LocalizedStringResource = "Delete Clipboard Item"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Delete Clipboard Item"
+    static let description = IntentDescription(
         "Deletes a PastePilot history item."
     )
-    static var openAppWhenRun = false
+    static let openAppWhenRun = false
 
     @Parameter(title: "Item")
     var item: PastePilotClipboardItemEntity
@@ -322,11 +323,11 @@ struct DeleteClipboardItemIntent: AppIntent {
 }
 
 struct ClearUnpinnedClipboardHistoryIntent: AppIntent {
-    static var title: LocalizedStringResource = "Clear Unpinned Clipboard History"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Clear Unpinned Clipboard History"
+    static let description = IntentDescription(
         "Deletes all unpinned PastePilot history items."
     )
-    static var openAppWhenRun = false
+    static let openAppWhenRun = false
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         await MainActor.run {
@@ -337,11 +338,11 @@ struct ClearUnpinnedClipboardHistoryIntent: AppIntent {
 }
 
 struct RunPastePilotActionIntent: AppIntent {
-    static var title: LocalizedStringResource = "Run PastePilot Action"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Run PastePilot Action"
+    static let description = IntentDescription(
         "Runs a named PastePilot action for a clipboard history item."
     )
-    static var openAppWhenRun = false
+    static let openAppWhenRun = false
 
     @Parameter(title: "Action")
     var action: PastePilotActionEntity
@@ -367,7 +368,7 @@ struct RunPastePilotActionIntent: AppIntent {
 }
 
 struct PastePilotShortcuts: AppShortcutsProvider {
-    static var shortcutTileColor: ShortcutTileColor = .blue
+    static let shortcutTileColor: ShortcutTileColor = .blue
 
     static var appShortcuts: [AppShortcut] {
         AppShortcut(

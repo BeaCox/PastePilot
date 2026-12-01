@@ -1,9 +1,13 @@
 import AppKit
 import Foundation
+import PastePilotCore
 
 @MainActor
 final class ClipboardStore: ObservableObject {
-    @Published var items: [ClipboardItem] = []
+    @Published var items: [ClipboardItem] = [] {
+        didSet { itemsRevision &+= 1 }
+    }
+    private(set) var itemsRevision: UInt64 = 0
 
     let pasteboard: NSPasteboard
     let settings: AppSettings
@@ -41,6 +45,8 @@ final class ClipboardStore: ObservableObject {
     var protectedHistoryLockTask: Task<Void, Never>?
     var protectedHistoryAuthenticationTask: Task<Void, Error>?
     let thumbnailCache = NSCache<NSString, NSImage>()
+    let previewImageCache = NSCache<NSString, NSImage>()
+    var cachedThumbnailKeysByFileName: [String: Set<String>] = [:]
 
     struct PendingDeletion {
         let item: ClipboardItem
@@ -90,6 +96,8 @@ final class ClipboardStore: ObservableObject {
         self.lastChangeCount = pasteboard.changeCount
         thumbnailCache.countLimit = 200
         thumbnailCache.totalCostLimit = 20 * 1_024 * 1_024
+        previewImageCache.countLimit = 12
+        previewImageCache.totalCostLimit = 64 * 1_024 * 1_024
         load()
     }
 
@@ -107,9 +115,11 @@ final class ClipboardStore: ObservableObject {
 
     func startMonitoring() {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
+        let pollingTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.captureIfNeeded() }
         }
+        pollingTimer.tolerance = 0.2
+        timer = pollingTimer
     }
 
     func stopMonitoring() {
@@ -167,8 +177,8 @@ final class ClipboardStore: ObservableObject {
     }
 
     func copyPasteboardRepresentations(for item: ClipboardItem) -> Bool {
-        guard let representations = item.pasteboardRepresentations,
-              !representations.isEmpty else {
+        let representations = pasteboardRepresentations(for: item)
+        guard !representations.isEmpty else {
             return false
         }
 
@@ -225,10 +235,11 @@ final class ClipboardStore: ObservableObject {
             return true
         }
 
-        let rtfData = item.richTextRTFBase64.flatMap {
+        let resolvedRichText = richText(for: item)
+        let rtfData = resolvedRichText?.rtfBase64.flatMap {
             Data(base64Encoded: $0)
         }
-        let html = item.richTextHTML
+        let html = resolvedRichText?.html
         guard rtfData != nil || html != nil else { return false }
 
         pasteboard.clearContents()
@@ -250,6 +261,27 @@ final class ClipboardStore: ObservableObject {
             lastChangeCount = pasteboard.changeCount
         }
         return wroteRichText
+    }
+
+    func richText(for item: ClipboardItem) -> (rtfBase64: String?, html: String?)? {
+        guard item.protectionState != .locked else { return nil }
+        if item.richTextRTFBase64 != nil || item.richTextHTML != nil {
+            return (item.richTextRTFBase64, item.richTextHTML)
+        }
+        guard item.hasDeferredRichText else { return nil }
+        return (try? historyRepository.richText(for: item.id)) ?? nil
+    }
+
+    func pasteboardRepresentations(
+        for item: ClipboardItem
+    ) -> [ClipboardPasteboardRepresentation] {
+        guard item.protectionState != .locked else { return [] }
+        if let representations = item.pasteboardRepresentations,
+           !representations.isEmpty {
+            return representations
+        }
+        guard item.hasDeferredPasteboardRepresentations else { return [] }
+        return (try? historyRepository.pasteboardRepresentations(for: item.id)) ?? []
     }
 
     func content(for item: ClipboardItem) -> String? {
@@ -303,12 +335,22 @@ final class ClipboardStore: ObservableObject {
 
     func image(for item: ClipboardItem) -> NSImage? {
         guard let fileName = item.imageFileName else { return nil }
-        return imageStore.image(fileName: fileName)
+        let key = fileName as NSString
+        if let cached = previewImageCache.object(forKey: key) {
+            return cached
+        }
+        guard let image = imageStore.image(fileName: fileName) else { return nil }
+        let pixelWidth = item.imageWidth ?? Int(max(image.size.width, 1))
+        let pixelHeight = item.imageHeight ?? Int(max(image.size.height, 1))
+        let cost = max(pixelWidth * pixelHeight * 4, 1)
+        previewImageCache.setObject(image, forKey: key, cost: cost)
+        return image
     }
 
     func thumbnail(for item: ClipboardItem, pointSize: CGFloat = 22) -> NSImage? {
         guard let fileName = item.imageFileName else { return nil }
-        let key = "\(fileName)-\(Int(pointSize))" as NSString
+        let cacheKey = "\(fileName)-\(Int(pointSize))"
+        let key = cacheKey as NSString
         if let image = thumbnailCache.object(forKey: key) {
             return image
         }
@@ -318,7 +360,10 @@ final class ClipboardStore: ObservableObject {
         ) else {
             return nil
         }
-        thumbnailCache.setObject(image, forKey: key)
+        let pixels = max(Int(ceil(pointSize * 2)), 1)
+        let cost = pixels * pixels * 4
+        thumbnailCache.setObject(image, forKey: key, cost: cost)
+        cachedThumbnailKeysByFileName[fileName, default: []].insert(cacheKey)
         return image
     }
 

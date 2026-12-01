@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Testing
 import UniformTypeIdentifiers
+import PastePilotCore
 @testable import PastePilot
 
 @Suite(.serialized)
@@ -581,5 +582,74 @@ struct ClipboardCaptureStorageTests {
         #expect(store.lastChangeCount == changeCount)
         #expect(store.items.first?.content == "retry text")
         store.flushHistoryWrites()
+    }
+
+    @Test
+    @MainActor
+    func mismatchedExternalTextDigestSkipsDiskReadDuringDeduplication() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let pasteboard = NSPasteboard(
+            name: NSPasteboard.Name("PastePilotTests.\(UUID().uuidString)")
+        )
+        let store = ClipboardStore(
+            pasteboard: pasteboard,
+            dataDirectoryURL: directory,
+            ocrService: StubOCRService()
+        )
+
+        let existingID = UUID()
+        let externalFileName = "\(existingID.uuidString).txt"
+        // Deliberately omit writing the external file so any read would fail/differ,
+        // while keeping a non-matching digest on the existing item.
+        let existingItem = ClipboardItem(
+            id: existingID,
+            content: "existing preview",
+            kind: .text,
+            contentFileName: externalFileName,
+            contentDigest: ContentDigest.sha256Hex(for: "existing large content"),
+            contentCharacterCount: 22,
+            contentLineCount: 1,
+            contentByteCount: 22
+        )
+        store.items = [existingItem]
+
+        store.captureText("fresh new text", source: ("Notes", "com.apple.Notes"))
+
+        #expect(store.items.count == 2)
+        #expect(store.items.first?.content == "fresh new text")
+        #expect(store.items.last?.id == existingID)
+        store.flushHistoryWrites()
+    }
+
+    @Test
+    @MainActor
+    func ignoredBundleIdentifierShortCircuitsCaptureBeforeReadingPayload() async throws {
+        let pasteboard = NSPasteboard(
+            name: NSPasteboard.Name("PastePilotTests.\(UUID().uuidString)")
+        )
+        let sourceType = NSPasteboard.PasteboardType(
+            rawValue: PasteboardRepresentationPolicy.sourcePasteboardTypeRawValue
+        )
+        pasteboard.clearContents()
+        pasteboard.setString("sensitive ignored text", forType: .string)
+        pasteboard.setString("com.example.IgnoredApp", forType: sourceType)
+
+        let queue = ClipboardCaptureQueue()
+        let snapshot = await withCheckedContinuation { continuation in
+            queue.capture(
+                pasteboard: pasteboard,
+                changeCount: pasteboard.changeCount,
+                ignoredBundleIdentifiers: ["com.example.IgnoredApp"],
+                userSensitivePatterns: []
+            ) { snapshot in
+                continuation.resume(returning: snapshot)
+            }
+        }
+
+        let captured = try #require(snapshot)
+        #expect(captured.sourceBundleIdentifier == "com.example.IgnoredApp")
+        #expect(captured.payload == nil)
+        #expect(captured.pasteboardRepresentations.isEmpty)
     }
 }

@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import GRDB
+import PastePilotCore
 
 public enum PastePilotCLIError: LocalizedError, Equatable {
     case invalidArguments(String)
@@ -96,28 +97,54 @@ public final class PastePilotCLIHistory: @unchecked Sendable {
         guard (1...500).contains(limit) else {
             throw PastePilotCLIError.invalidArguments("--limit must be between 1 and 500.")
         }
-        let query = CLIQuery(rawQuery)
+        let query = ClipboardSearchQuery(rawQuery)
         guard !query.isEmpty else {
             throw PastePilotCLIError.invalidArguments("search requires a query or filter.")
         }
 
         return try withDatabase { db in
-            let rows = try loadRows(db: db)
-            return try rows.enumerated().filter { _, row in
-                query.matches(row)
+            let textMatchIDs: Set<String>?
+            if query.hasSearchTerms {
+                do {
+                    let matchedUUIDs = try SQLiteHistoryStore.matchingIDs(
+                        query: query,
+                        db: db
+                    )
+                    textMatchIDs = Set(matchedUUIDs.map(\.uuidString))
+                } catch SQLiteHistoryStore.SQLiteHistoryError.searchUnavailable {
+                    textMatchIDs = []
+                }
+            } else {
+                textMatchIDs = nil
             }
-            .prefix(limit)
-            .map { offset, row in
-                try item(from: row, index: offset + 1)
+
+            if let textMatchIDs, textMatchIDs.isEmpty {
+                return []
             }
+
+            let rows = try loadSearchRows(db: db)
+            var results: [PastePilotCLIItem] = []
+            results.reserveCapacity(min(limit, rows.count))
+            for (offset, row) in rows.enumerated() {
+                if let textMatchIDs, !textMatchIDs.contains(row.id) {
+                    continue
+                }
+                guard query.matchesFilters(row.filterItem) else {
+                    continue
+                }
+                results.append(try cliItem(from: row, index: offset + 1))
+                if results.count >= limit {
+                    break
+                }
+            }
+            return results
         }
     }
 
     public func read(_ selector: String) throws -> PastePilotCLIItem {
         try withDatabase { db in
-            let rows = try loadRows(db: db)
-            let (row, index) = try selectedRow(selector, from: rows)
-            return try item(from: row, index: index)
+            let (row, index) = try loadSelectedRow(selector, db: db)
+            return try cliItem(from: row, index: index)
         }
     }
 
@@ -125,9 +152,23 @@ public final class PastePilotCLIHistory: @unchecked Sendable {
         _ selector: String,
         to pasteboard: NSPasteboard = .general
     ) throws {
-        let item = try read(selector)
-        guard !item.isProtected else { throw PastePilotCLIError.protectedItem }
+        let payload = try withDatabase { db -> CopyPayload in
+            let (row, index) = try loadSelectedRow(selector, db: db)
+            let item = try cliItem(from: row, index: index)
+            guard !item.isProtected else { throw PastePilotCLIError.protectedItem }
+            let representations = try loadPasteboardRepresentations(for: row.id, db: db)
+            let richText = try loadRichText(for: row.id, db: db)
+            return CopyPayload(
+                item: item,
+                representations: representations,
+                richText: richText
+            )
+        }
 
+        let item = payload.item
+        if copyPasteboardRepresentations(payload.representations, to: pasteboard) {
+            return
+        }
         if item.kind == "file", !item.filePaths.isEmpty {
             let existingURLs = item.filePaths
                 .filter { fileManager.fileExists(atPath: $0) }
@@ -139,6 +180,11 @@ public final class PastePilotCLIHistory: @unchecked Sendable {
             guard pasteboard.writeObjects(existingURLs) else {
                 throw PastePilotCLIError.unsupportedCopy(item.kind)
             }
+            return
+        }
+        if item.kind == "richText",
+           let richText = payload.richText,
+           copyRichText(richText, plainText: item.content, to: pasteboard) {
             return
         }
         if item.kind == "image", let imagePath = item.imagePath,
@@ -200,32 +246,23 @@ public final class PastePilotCLIHistory: @unchecked Sendable {
             throw PastePilotCLIError.databaseMissing(databaseURL.path)
         }
 
-        let temporaryDirectory = fileManager.temporaryDirectory.appendingPathComponent(
-            "PastePilotCLI-\(UUID().uuidString)",
-            isDirectory: true
+        let service = HistoryBackupService(
+            dataDirectoryURL: dataDirectoryURL,
+            fileManager: fileManager
         )
-        defer { try? fileManager.removeItem(at: temporaryDirectory) }
-        let root = temporaryDirectory.appendingPathComponent("PastePilotBackup", isDirectory: true)
-        try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
-        try fileManager.createDirectory(
-            at: root.appendingPathComponent("images", isDirectory: true),
-            withIntermediateDirectories: true
-        )
-        try fileManager.createDirectory(
-            at: root.appendingPathComponent("text", isDirectory: true),
-            withIntermediateDirectories: true
-        )
-
-        try writeManifest(to: root)
-        try makeDatabaseSnapshot(at: root.appendingPathComponent("history.sqlite"))
-        try copyDirectoryContents(named: "images", to: root)
-        try copyDirectoryContents(named: "text", to: root)
-        let stagedArchiveURL = temporaryDirectory.appendingPathComponent("backup.zip")
-        try runDitto(root: root, archiveURL: stagedArchiveURL)
-        if fileManager.fileExists(atPath: archiveURL.path) {
-            _ = try fileManager.replaceItemAt(archiveURL, withItemAt: stagedArchiveURL)
-        } else {
-            try fileManager.moveItem(at: stagedArchiveURL, to: archiveURL)
+        do {
+            _ = try service.exportBackup(to: archiveURL) { sourceDatabaseURL, destinationDatabaseURL in
+                var sourceConfiguration = Configuration()
+                sourceConfiguration.readonly = true
+                let source = try DatabaseQueue(
+                    path: sourceDatabaseURL.path,
+                    configuration: sourceConfiguration
+                )
+                let destination = try DatabaseQueue(path: destinationDatabaseURL.path)
+                try source.backup(to: destination)
+            }
+        } catch let error as HistoryBackupError {
+            throw PastePilotCLIError.archiveFailed(error.localizedDescription)
         }
     }
 
@@ -243,7 +280,13 @@ public final class PastePilotCLIHistory: @unchecked Sendable {
         return try queue.read(body)
     }
 
-    fileprivate struct StoredRow {
+    private struct CopyPayload {
+        let item: PastePilotCLIItem
+        let representations: [ClipboardPasteboardRepresentation]
+        let richText: (rtfBase64: String?, html: String?)?
+    }
+
+    private struct StoredRow {
         let id: String
         let content: String
         let kind: String
@@ -262,113 +305,296 @@ public final class PastePilotCLIHistory: @unchecked Sendable {
         let detectedBarcodesJSON: String?
         let tags: [String]
         let filePaths: [String]
-        let searchBody: String
+
+        var filterItem: ClipboardItem {
+            let linkMetadata: LinkMetadata? = linkMetadataJSON.flatMap {
+                try? JSONDecoder().decode(LinkMetadata.self, from: Data($0.utf8))
+            }
+            let detectedBarcodes: [DetectedBarcode]? = detectedBarcodesJSON.flatMap {
+                try? JSONDecoder().decode([DetectedBarcode].self, from: Data($0.utf8))
+            }
+            return ClipboardItem(
+                id: UUID(uuidString: id) ?? UUID(),
+                content: content,
+                kind: ContentKind(rawValue: kind) ?? .text,
+                createdAt: createdAt,
+                isPinned: isPinned,
+                containsSensitiveData: containsSensitiveData,
+                sourceAppName: sourceAppName,
+                sourceBundleIdentifier: sourceBundleIdentifier,
+                imageFileName: imageFileName,
+                linkMetadata: linkMetadata,
+                detectedBarcodes: detectedBarcodes,
+                filePaths: filePaths.isEmpty ? nil : filePaths,
+                contentFileName: contentFileName,
+                ocrText: ocrText,
+                userTitle: userTitle,
+                userNote: userNote,
+                tags: tags,
+                protectionState: isProtected ? .locked : nil
+            )
+        }
     }
 
-    private func loadRows(db: Database) throws -> [StoredRow] {
-        let hasSearchIndex = try Bool.fetchOne(
-            db,
-            sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'search_index')"
-        ) ?? false
-        let searchJoin = hasSearchIndex
-            ? "LEFT JOIN search_index s ON s.item_id = i.id"
-            : ""
-        let searchColumn = hasSearchIndex ? "COALESCE(s.body, '')" : "''"
-        let hasTags = try Bool.fetchOne(
-            db,
-            sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'item_tags')"
-        ) ?? false
-        let tagsByItemID: [String: [String]]
-        if hasTags {
-            let tagRows = try Row.fetchAll(
-                db,
-                sql: """
-                    SELECT item_id, normalized_name FROM item_tags
-                    ORDER BY item_id, ordinal
-                    """
-            )
-            tagsByItemID = Dictionary(grouping: tagRows, by: { $0["item_id"] as String })
-                .mapValues { rows in rows.map { $0["normalized_name"] as String } }
-        } else {
-            tagsByItemID = [:]
-        }
-        let hasFilePaths = try Bool.fetchOne(
-            db,
-            sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'file_paths')"
-        ) ?? false
-        let filePathsByItemID: [String: [String]]
-        if hasFilePaths {
-            let filePathRows = try Row.fetchAll(
-                db,
-                sql: "SELECT item_id, path FROM file_paths ORDER BY item_id, ordinal"
-            )
-            filePathsByItemID = Dictionary(grouping: filePathRows, by: { $0["item_id"] as String })
-                .mapValues { rows in rows.map { $0["path"] as String } }
-        } else {
-            filePathsByItemID = [:]
-        }
+    private func orderClause(db: Database) throws -> String {
         let hasPinnedOrder = try Row.fetchAll(
             db,
             sql: "PRAGMA table_info(items)"
         ).contains { row in
             row["name"] as String == "pinned_order"
         }
-        let orderClause = hasPinnedOrder
-            ? "i.is_pinned DESC, i.pinned_order IS NULL, i.pinned_order, i.created_at DESC"
-            : "i.is_pinned DESC, i.created_at DESC"
+        return hasPinnedOrder
+            ? "is_pinned DESC, pinned_order IS NULL, pinned_order, created_at DESC"
+            : "is_pinned DESC, created_at DESC"
+    }
+
+    private func loadSearchRows(db: Database) throws -> [StoredRow] {
+        let tagsByItemID = try loadTagsByItemID(db: db)
+        let filePathsByItemID = try loadFilePathsByItemID(db: db)
+        let order = try orderClause(db: db)
         let rows = try Row.fetchAll(
             db,
             sql: """
-                SELECT i.*, \(searchColumn) AS cli_search_body
-                FROM items i \(searchJoin)
-                ORDER BY \(orderClause)
+                SELECT id, content, kind, created_at, is_pinned, contains_sensitive_data,
+                    is_protected, source_app_name, source_bundle_identifier,
+                    image_file_name, content_file_name, ocr_text, user_title, user_note,
+                    link_metadata_json, detected_barcodes_json
+                FROM items
+                ORDER BY \(order)
                 """
         )
         return rows.map { row in
             let id: String = row["id"]
-            return StoredRow(
-                id: id,
-                content: row["content"],
-                kind: row["kind"],
-                createdAt: Date(timeIntervalSince1970: row["created_at"]),
-                isPinned: (row["is_pinned"] as Int) != 0,
-                containsSensitiveData: (row["contains_sensitive_data"] as Int) != 0,
-                isProtected: (row["is_protected"] as Int? ?? 0) != 0,
-                sourceAppName: row["source_app_name"],
-                sourceBundleIdentifier: row["source_bundle_identifier"],
-                imageFileName: row["image_file_name"],
-                contentFileName: row["content_file_name"],
-                ocrText: row["ocr_text"],
-                userTitle: row["user_title"],
-                userNote: row["user_note"],
-                linkMetadataJSON: row["link_metadata_json"],
-                detectedBarcodesJSON: row["detected_barcodes_json"],
+            return storedRow(
+                from: row,
                 tags: tagsByItemID[id] ?? [],
-                filePaths: filePathsByItemID[id] ?? [],
-                searchBody: row["cli_search_body"]
+                filePaths: filePathsByItemID[id] ?? []
             )
         }
     }
 
-    private func selectedRow(
+    private func loadSelectedRow(
         _ selector: String,
-        from rows: [StoredRow]
+        db: Database
     ) throws -> (StoredRow, Int) {
-        if let index = Int(selector), index > 0, index <= rows.count {
-            return (rows[index - 1], index)
+        let order = try orderClause(db: db)
+        let orderedIDs = try String.fetchAll(
+            db,
+            sql: "SELECT id FROM items ORDER BY \(order)"
+        )
+        let targetID: String
+        let oneBasedIndex: Int
+        if let index = Int(selector), index > 0, index <= orderedIDs.count {
+            targetID = orderedIDs[index - 1]
+            oneBasedIndex = index
+        } else {
+            let lowerSelector = selector.lowercased()
+            let matches = orderedIDs.enumerated().filter {
+                $0.element.lowercased().hasPrefix(lowerSelector)
+            }
+            guard !matches.isEmpty else { throw PastePilotCLIError.itemNotFound(selector) }
+            guard matches.count == 1, let match = matches.first else {
+                throw PastePilotCLIError.ambiguousItem(selector)
+            }
+            targetID = match.element
+            oneBasedIndex = match.offset + 1
         }
-        let matches = rows.enumerated().filter {
-            $0.element.id.lowercased().hasPrefix(selector.lowercased())
+
+        guard let row = try Row.fetchOne(
+            db,
+            sql: """
+                SELECT id, content, kind, created_at, is_pinned, contains_sensitive_data,
+                    is_protected, source_app_name, source_bundle_identifier,
+                    image_file_name, content_file_name, ocr_text, user_title, user_note,
+                    link_metadata_json, detected_barcodes_json
+                FROM items WHERE id = ?
+                """,
+            arguments: [targetID]
+        ) else {
+            throw PastePilotCLIError.itemNotFound(selector)
         }
-        guard !matches.isEmpty else { throw PastePilotCLIError.itemNotFound(selector) }
-        guard matches.count == 1, let match = matches.first else {
-            throw PastePilotCLIError.ambiguousItem(selector)
-        }
-        return (match.element, match.offset + 1)
+
+        let tags = try loadTags(for: targetID, db: db)
+        let filePaths = try loadFilePaths(for: targetID, db: db)
+        return (storedRow(from: row, tags: tags, filePaths: filePaths), oneBasedIndex)
     }
 
-    private func item(from row: StoredRow, index: Int) throws -> PastePilotCLIItem {
-        return PastePilotCLIItem(
+    private func storedRow(
+        from row: Row,
+        tags: [String],
+        filePaths: [String]
+    ) -> StoredRow {
+        StoredRow(
+            id: row["id"],
+            content: row["content"],
+            kind: row["kind"],
+            createdAt: Date(timeIntervalSince1970: row["created_at"]),
+            isPinned: (row["is_pinned"] as Int) != 0,
+            containsSensitiveData: (row["contains_sensitive_data"] as Int) != 0,
+            isProtected: (row["is_protected"] as Int? ?? 0) != 0,
+            sourceAppName: row["source_app_name"],
+            sourceBundleIdentifier: row["source_bundle_identifier"],
+            imageFileName: row["image_file_name"],
+            contentFileName: row["content_file_name"],
+            ocrText: row["ocr_text"],
+            userTitle: row["user_title"],
+            userNote: row["user_note"],
+            linkMetadataJSON: row["link_metadata_json"],
+            detectedBarcodesJSON: row["detected_barcodes_json"],
+            tags: tags,
+            filePaths: filePaths
+        )
+    }
+
+    private func loadTagsByItemID(db: Database) throws -> [String: [String]] {
+        let hasTags = try tableExists("item_tags", db: db)
+        guard hasTags else { return [:] }
+        let tagRows = try Row.fetchAll(
+            db,
+            sql: """
+                SELECT item_id, normalized_name FROM item_tags
+                ORDER BY item_id, ordinal
+                """
+        )
+        return Dictionary(grouping: tagRows, by: { $0["item_id"] as String })
+            .mapValues { rows in rows.map { $0["normalized_name"] as String } }
+    }
+
+    private func loadFilePathsByItemID(db: Database) throws -> [String: [String]] {
+        let hasFilePaths = try tableExists("file_paths", db: db)
+        guard hasFilePaths else { return [:] }
+        let filePathRows = try Row.fetchAll(
+            db,
+            sql: "SELECT item_id, path FROM file_paths ORDER BY item_id, ordinal"
+        )
+        return Dictionary(grouping: filePathRows, by: { $0["item_id"] as String })
+            .mapValues { rows in rows.map { $0["path"] as String } }
+    }
+
+    private func loadTags(for itemID: String, db: Database) throws -> [String] {
+        guard try tableExists("item_tags", db: db) else { return [] }
+        return try String.fetchAll(
+            db,
+            sql: """
+                SELECT normalized_name FROM item_tags
+                WHERE item_id = ?
+                ORDER BY ordinal
+                """,
+            arguments: [itemID]
+        )
+    }
+
+    private func loadFilePaths(for itemID: String, db: Database) throws -> [String] {
+        guard try tableExists("file_paths", db: db) else { return [] }
+        return try String.fetchAll(
+            db,
+            sql: "SELECT path FROM file_paths WHERE item_id = ? ORDER BY ordinal",
+            arguments: [itemID]
+        )
+    }
+
+    private func loadPasteboardRepresentations(
+        for itemID: String,
+        db: Database
+    ) throws -> [ClipboardPasteboardRepresentation] {
+        guard try tableExists("pasteboard_representations", db: db) else { return [] }
+        return try Row.fetchAll(
+            db,
+            sql: """
+                SELECT item_index, type_identifier, data
+                FROM pasteboard_representations
+                WHERE item_id = ?
+                ORDER BY item_index, ordinal
+                """,
+            arguments: [itemID]
+        ).map { row in
+            ClipboardPasteboardRepresentation(
+                itemIndex: row["item_index"],
+                typeIdentifier: row["type_identifier"],
+                data: row["data"]
+            )
+        }
+    }
+
+    private func loadRichText(
+        for itemID: String,
+        db: Database
+    ) throws -> (rtfBase64: String?, html: String?)? {
+        guard try tableExists("rich_text", db: db),
+              let row = try Row.fetchOne(
+                db,
+                sql: "SELECT rtf_base64, html FROM rich_text WHERE item_id = ?",
+                arguments: [itemID]
+              ) else {
+            return nil
+        }
+        let rtfBase64: String? = row["rtf_base64"]
+        let html: String? = row["html"]
+        guard rtfBase64 != nil || html != nil else { return nil }
+        return (rtfBase64: rtfBase64, html: html)
+    }
+
+    private func tableExists(_ name: String, db: Database) throws -> Bool {
+        try Bool.fetchOne(
+            db,
+            sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)",
+            arguments: [name]
+        ) ?? false
+    }
+
+    private func copyPasteboardRepresentations(
+        _ representations: [ClipboardPasteboardRepresentation],
+        to pasteboard: NSPasteboard
+    ) -> Bool {
+        guard !representations.isEmpty else { return false }
+        let grouped = Dictionary(
+            grouping: representations.enumerated(),
+            by: { $0.element.itemIndex }
+        )
+        let pasteboardItems = grouped.keys.sorted().compactMap { itemIndex -> NSPasteboardItem? in
+            let pasteboardItem = NSPasteboardItem()
+            let didSetAnyType = grouped[itemIndex, default: []]
+                .sorted { $0.offset < $1.offset }
+                .reduce(false) { didSetSoFar, entry in
+                    pasteboardItem.setData(
+                        entry.element.data,
+                        forType: NSPasteboard.PasteboardType(
+                            rawValue: entry.element.typeIdentifier
+                        )
+                    ) || didSetSoFar
+                }
+            return didSetAnyType ? pasteboardItem : nil
+        }
+        guard !pasteboardItems.isEmpty else { return false }
+        pasteboard.clearContents()
+        return pasteboard.writeObjects(pasteboardItems)
+    }
+
+    private func copyRichText(
+        _ richText: (rtfBase64: String?, html: String?),
+        plainText: String?,
+        to pasteboard: NSPasteboard
+    ) -> Bool {
+        let rtfData = richText.rtfBase64.flatMap { Data(base64Encoded: $0) }
+        let html = richText.html
+        guard rtfData != nil || html != nil else { return false }
+
+        pasteboard.clearContents()
+        var wroteRichText = false
+        if let rtfData {
+            wroteRichText = pasteboard.setData(rtfData, forType: .rtf) || wroteRichText
+        }
+        if let html {
+            wroteRichText = pasteboard.setString(html, forType: .html) || wroteRichText
+        }
+        if let plainText {
+            _ = pasteboard.setString(plainText, forType: .string)
+        }
+        return wroteRichText
+    }
+
+    private func cliItem(from row: StoredRow, index: Int) throws -> PastePilotCLIItem {
+        PastePilotCLIItem(
             index: index,
             id: row.id,
             kind: row.kind,
@@ -411,63 +637,6 @@ public final class PastePilotCLIHistory: @unchecked Sendable {
             .appendingPathComponent(fileName)
     }
 
-    private func writeManifest(to root: URL) throws {
-        struct Manifest: Encodable {
-            let kind = "PastePilotBackup"
-            let schemaVersion = 1
-            let createdAt = Date()
-        }
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(Manifest()).write(
-            to: root.appendingPathComponent("manifest.json"),
-            options: .atomic
-        )
-    }
-
-    private func makeDatabaseSnapshot(at destinationURL: URL) throws {
-        var sourceConfiguration = Configuration()
-        sourceConfiguration.readonly = true
-        let source = try DatabaseQueue(path: databaseURL.path, configuration: sourceConfiguration)
-        let destination = try DatabaseQueue(path: destinationURL.path)
-        try source.backup(to: destination)
-    }
-
-    private func copyDirectoryContents(named name: String, to root: URL) throws {
-        let source = dataDirectoryURL.appendingPathComponent(name, isDirectory: true)
-        guard fileManager.fileExists(atPath: source.path) else { return }
-        let destination = root.appendingPathComponent(name, isDirectory: true)
-        for child in try fileManager.contentsOfDirectory(at: source, includingPropertiesForKeys: nil) {
-            try fileManager.copyItem(
-                at: child,
-                to: destination.appendingPathComponent(child.lastPathComponent)
-            )
-        }
-    }
-
-    private func runDitto(root: URL, archiveURL: URL) throws {
-        let process = Process()
-        let stderrPipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-        process.arguments = ["-c", "-k", "--norsrc", root.path, archiveURL.path]
-        process.standardError = stderrPipe
-        do {
-            try process.run()
-            let data = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else {
-                let message = String(data: data, encoding: .utf8)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                throw PastePilotCLIError.archiveFailed(message ?? "ditto exited with status \(process.terminationStatus)")
-            }
-        } catch let error as PastePilotCLIError {
-            throw error
-        } catch {
-            throw PastePilotCLIError.archiveFailed(error.localizedDescription)
-        }
-    }
-
     private func assetSummary(in directoryURL: URL) -> (count: Int, bytes: Int64) {
         guard let enumerator = fileManager.enumerator(
             at: directoryURL,
@@ -488,97 +657,5 @@ public final class PastePilotCLIHistory: @unchecked Sendable {
     private func fileByteCount(_ url: URL) -> Int64 {
         let attributes = try? fileManager.attributesOfItem(atPath: url.path)
         return (attributes?[.size] as? NSNumber)?.int64Value ?? 0
-    }
-}
-
-private struct CLIQuery {
-    var terms: [String] = []
-    var kinds = Set<String>()
-    var apps: [String] = []
-    var pinned: Bool?
-    var has = Set<String>()
-    var tags: [String] = []
-
-    init(_ rawValue: String) {
-        for token in Self.tokens(from: rawValue) {
-            guard let separator = token.firstIndex(of: ":"), separator > token.startIndex else {
-                terms.append(token.lowercased())
-                continue
-            }
-            let key = token[..<separator].lowercased()
-            let value = token[token.index(after: separator)...].lowercased()
-            guard !value.isEmpty else {
-                terms.append(token.lowercased())
-                continue
-            }
-            switch key {
-            case "kind", "type": kinds.insert(value)
-            case "app", "source": apps.append(value)
-            case "pinned":
-                switch value {
-                case "true", "yes", "y", "1": pinned = true
-                case "false", "no", "n", "0": pinned = false
-                default: terms.append(token.lowercased())
-                }
-            case "has": has.insert(value)
-            case "tag", "tags": tags.append(value)
-            default: terms.append(token.lowercased())
-            }
-        }
-    }
-
-    var isEmpty: Bool {
-        terms.isEmpty && kinds.isEmpty && apps.isEmpty && pinned == nil
-            && has.isEmpty && tags.isEmpty
-    }
-
-    func matches(_ row: PastePilotCLIHistory.StoredRow) -> Bool {
-        if !terms.allSatisfy({ row.searchBody.localizedCaseInsensitiveContains($0) }) { return false }
-        if !kinds.isEmpty && !kinds.contains(where: { row.kind.lowercased().contains($0) }) { return false }
-        if let pinned, row.isPinned != pinned { return false }
-        let source = [row.sourceAppName, row.sourceBundleIdentifier]
-            .compactMap { $0 }.joined(separator: " ").lowercased()
-        if !apps.allSatisfy({ source.contains($0) }) { return false }
-        if !tags.allSatisfy({ row.tags.contains($0) }) { return false }
-        for filter in has {
-            switch filter {
-            case "ocr": if row.ocrText?.isEmpty != false { return false }
-            case "image": if row.kind != "image" { return false }
-            case "file", "files": if row.filePaths.isEmpty { return false }
-            case "sensitive": if !row.containsSensitiveData { return false }
-            case "protected": if !row.isProtected { return false }
-            case "title": if row.userTitle?.isEmpty != false { return false }
-            case "note", "notes": if row.userNote?.isEmpty != false { return false }
-            case "tag", "tags": if row.tags.isEmpty { return false }
-            case "metadata", "link": if row.linkMetadataJSON == nil { return false }
-            case "barcode", "qr": if row.detectedBarcodesJSON == nil { return false }
-            default: return false
-            }
-        }
-        return true
-    }
-
-    private static func tokens(from query: String) -> [String] {
-        var result: [String] = []
-        var current = ""
-        var quoted = false
-        var escaped = false
-        for character in query {
-            if escaped {
-                current.append(character)
-                escaped = false
-            } else if character == "\\" {
-                escaped = true
-            } else if character == "\"" {
-                quoted.toggle()
-            } else if character.isWhitespace && !quoted {
-                if !current.isEmpty { result.append(current); current = "" }
-            } else {
-                current.append(character)
-            }
-        }
-        if escaped { current.append("\\") }
-        if !current.isEmpty { result.append(current) }
-        return result
     }
 }

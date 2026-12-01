@@ -1,4 +1,5 @@
 import SwiftUI
+import PastePilotCore
 
 enum AppAppearanceMode: String, CaseIterable {
     case system

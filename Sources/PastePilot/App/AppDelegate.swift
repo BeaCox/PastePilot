@@ -51,9 +51,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         store.stopMonitoring()
         store.cancelAllOCRTasks()
+        store.cancelAllEnrichmentTasks()
         pasteStack.cancel()
         store.flushPendingDeletions()
         store.flushHistoryWrites()
+        store.lockProtectedHistory(postsNotice: false)
         unregisterHotKeys()
         if let hotKeyHandler {
             RemoveEventHandler(hotKeyHandler)

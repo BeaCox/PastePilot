@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+import PastePilotCore
 
 struct ClipboardCaptureSnapshot: Sendable {
     enum Payload: Sendable {
@@ -16,19 +17,22 @@ struct ClipboardCaptureSnapshot: Sendable {
     let sourceBundleIdentifier: String?
     let payload: Payload?
     let pasteboardRepresentations: [ClipboardPasteboardRepresentation]
+    let precomputedAnalysis: AnalysisResult?
 
     init(
         changeCount: Int,
         sourceAppName: String?,
         sourceBundleIdentifier: String?,
         payload: Payload?,
-        pasteboardRepresentations: [ClipboardPasteboardRepresentation] = []
+        pasteboardRepresentations: [ClipboardPasteboardRepresentation] = [],
+        precomputedAnalysis: AnalysisResult? = nil
     ) {
         self.changeCount = changeCount
         self.sourceAppName = sourceAppName
         self.sourceBundleIdentifier = sourceBundleIdentifier
         self.payload = payload
         self.pasteboardRepresentations = pasteboardRepresentations
+        self.precomputedAnalysis = precomputedAnalysis
     }
 }
 
@@ -39,6 +43,29 @@ protocol ClipboardCapturing {
         changeCount: Int,
         completion: @escaping @Sendable (ClipboardCaptureSnapshot?) -> Void
     )
+    func capture(
+        pasteboard: NSPasteboard,
+        changeCount: Int,
+        ignoredBundleIdentifiers: Set<String>,
+        userSensitivePatterns: [UserSensitivePattern],
+        completion: @escaping @Sendable (ClipboardCaptureSnapshot?) -> Void
+    )
+}
+
+extension ClipboardCapturing {
+    func capture(
+        pasteboard: NSPasteboard,
+        changeCount: Int,
+        ignoredBundleIdentifiers: Set<String>,
+        userSensitivePatterns: [UserSensitivePattern],
+        completion: @escaping @Sendable (ClipboardCaptureSnapshot?) -> Void
+    ) {
+        capture(
+            pasteboard: pasteboard,
+            changeCount: changeCount,
+            completion: completion
+        )
+    }
 }
 
 final class ClipboardCaptureQueue: @unchecked Sendable {
@@ -61,13 +88,33 @@ final class ClipboardCaptureQueue: @unchecked Sendable {
         changeCount: Int,
         completion: @escaping @Sendable (ClipboardCaptureSnapshot?) -> Void
     ) {
+        capture(
+            pasteboard: pasteboard,
+            changeCount: changeCount,
+            ignoredBundleIdentifiers: [],
+            userSensitivePatterns: [],
+            completion: completion
+        )
+    }
+
+    func capture(
+        pasteboard: NSPasteboard,
+        changeCount: Int,
+        ignoredBundleIdentifiers: Set<String>,
+        userSensitivePatterns: [UserSensitivePattern],
+        completion: @escaping @Sendable (ClipboardCaptureSnapshot?) -> Void
+    ) {
         let gate = CompletionGate()
-        let pasteboardData = Self.readPasteboardData(from: pasteboard)
+        let pasteboardData = Self.readPasteboardData(
+            from: pasteboard,
+            ignoredBundleIdentifiers: ignoredBundleIdentifiers
+        )
 
         queue.async {
             let snapshot = Self.makeSnapshot(
                 pasteboardData: pasteboardData,
-                changeCount: changeCount
+                changeCount: changeCount,
+                userSensitivePatterns: userSensitivePatterns
             )
             gate.complete { completion(snapshot) }
         }
@@ -78,22 +125,23 @@ final class ClipboardCaptureQueue: @unchecked Sendable {
     }
 
     private static func readPasteboardData(
-        from pasteboard: NSPasteboard
+        from pasteboard: NSPasteboard,
+        ignoredBundleIdentifiers: Set<String>
     ) -> CapturedPasteboardData {
         let types = pasteboard.types ?? []
         let itemTypes = pasteboard.pasteboardItems?.flatMap(\.types) ?? []
         guard !shouldIgnore(pasteboardTypes: types + itemTypes) else {
-            return CapturedPasteboardData(
-                sourceAppName: nil,
-                sourceBundleIdentifier: nil,
-                fileURLs: [],
-                pasteboardURL: nil,
-                imageRepresentations: [],
-                rtfData: nil,
-                html: nil,
-                text: nil,
-                urlStrings: [],
-                pasteboardRepresentations: []
+            return .empty()
+        }
+
+        let source = sourceApplication(
+            pasteboardBundleIdentifier: pasteboard.string(forType: sourcePasteboardType)
+        )
+        if let bundleIdentifier = source.bundleIdentifier,
+           ignoredBundleIdentifiers.contains(bundleIdentifier) {
+            return .empty(
+                sourceAppName: source.name,
+                sourceBundleIdentifier: bundleIdentifier
             )
         }
 
@@ -112,9 +160,6 @@ final class ClipboardCaptureQueue: @unchecked Sendable {
         let urlStrings = urlTypes.compactMap { pasteboard.string(forType: $0) }
         let rtfData = pasteboard.data(forType: .rtf)
         let html = pasteboard.string(forType: .html)
-        let source = sourceApplication(
-            pasteboardBundleIdentifier: pasteboard.string(forType: sourcePasteboardType)
-        )
         let pasteboardRepresentations = PasteboardRepresentationPolicy
             .retainedRepresentations(
                 from: pasteboard,
@@ -145,19 +190,37 @@ final class ClipboardCaptureQueue: @unchecked Sendable {
 
     private static func makeSnapshot(
         pasteboardData: CapturedPasteboardData,
-        changeCount: Int
+        changeCount: Int,
+        userSensitivePatterns: [UserSensitivePattern]
     ) -> ClipboardCaptureSnapshot {
         let payload = filePayload(from: pasteboardData)
             ?? imagePayload(from: pasteboardData)
             ?? richTextPayload(from: pasteboardData)
             ?? textPayload(from: pasteboardData)
 
+        let precomputedAnalysis: AnalysisResult?
+        switch payload {
+        case .text(let content):
+            let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+            precomputedAnalysis = trimmed.isEmpty
+                ? nil
+                : ContentAnalyzer.analyze(trimmed, userPatterns: userSensitivePatterns)
+        case .richText(_, _, let plainText):
+            let trimmed = plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+            precomputedAnalysis = trimmed.isEmpty
+                ? nil
+                : ContentAnalyzer.analyze(trimmed, userPatterns: userSensitivePatterns)
+        case .files, .image, .none:
+            precomputedAnalysis = nil
+        }
+
         return ClipboardCaptureSnapshot(
             changeCount: changeCount,
             sourceAppName: pasteboardData.sourceAppName,
             sourceBundleIdentifier: pasteboardData.sourceBundleIdentifier,
             payload: payload,
-            pasteboardRepresentations: pasteboardData.pasteboardRepresentations
+            pasteboardRepresentations: pasteboardData.pasteboardRepresentations,
+            precomputedAnalysis: precomputedAnalysis
         )
     }
 
@@ -385,6 +448,24 @@ final class ClipboardCaptureQueue: @unchecked Sendable {
         let text: String?
         let urlStrings: [String]
         let pasteboardRepresentations: [ClipboardPasteboardRepresentation]
+
+        static func empty(
+            sourceAppName: String? = nil,
+            sourceBundleIdentifier: String? = nil
+        ) -> CapturedPasteboardData {
+            CapturedPasteboardData(
+                sourceAppName: sourceAppName,
+                sourceBundleIdentifier: sourceBundleIdentifier,
+                fileURLs: [],
+                pasteboardURL: nil,
+                imageRepresentations: [],
+                rtfData: nil,
+                html: nil,
+                text: nil,
+                urlStrings: [],
+                pasteboardRepresentations: []
+            )
+        }
     }
 
     private struct ImageRepresentation: Sendable {

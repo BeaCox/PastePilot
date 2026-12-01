@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import PastePilotCore
 
 enum SettingsTab: String, CaseIterable, Identifiable {
     case general
@@ -36,7 +37,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
 struct SettingsView: View {
     @ObservedObject var settings: AppSettings
-    @ObservedObject var store: ClipboardStore
+    let store: ClipboardStore
     let openDataFolder: () -> Void
     let exportBackup: () -> Void
     let restoreBackup: () -> Void
@@ -48,6 +49,7 @@ struct SettingsView: View {
     @State private var accessibilityGranted = EventPostingPermission.isGranted
     @State private var accessibilityPollTimer: Timer?
     @State private var storageByteCount: Int64 = 0
+    @State private var observedStorageItemCount = 0
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -109,22 +111,23 @@ struct SettingsView: View {
         }
         .frame(width: 620, height: 520)
         .onAppear {
-            refreshAccessibilityStatus()
-            accessibilityPollTimer?.invalidate()
-            accessibilityPollTimer = Timer.scheduledTimer(
-                withTimeInterval: 1,
-                repeats: true
-            ) { _ in
-                Task { @MainActor in
-                    refreshAccessibilityStatus()
-                }
-            }
+            observedStorageItemCount = store.items.count
+            syncAccessibilityMonitoring()
         }
         .onDisappear {
-            accessibilityPollTimer?.invalidate()
-            accessibilityPollTimer = nil
+            stopAccessibilityPolling()
         }
-        .task(id: "\(selectedTab.rawValue)-\(store.items.count)") {
+        .onChange(of: selectedTab) {
+            if selectedTab == .storage {
+                observedStorageItemCount = store.items.count
+            }
+            syncAccessibilityMonitoring()
+        }
+        .onReceive(store.$items.map(\.count).removeDuplicates()) { count in
+            guard selectedTab == .storage else { return }
+            observedStorageItemCount = count
+        }
+        .task(id: "\(selectedTab.rawValue)-\(observedStorageItemCount)") {
             guard selectedTab == .storage else { return }
             let repository = store.historyRepository
             let bytes = await Task.detached(priority: .utility) {
@@ -155,11 +158,32 @@ struct SettingsView: View {
         }
     }
 
-    private func refreshAccessibilityStatus() {
+    private func syncAccessibilityMonitoring() {
         accessibilityGranted = EventPostingPermission.isGranted
+        guard selectedTab == .general, !accessibilityGranted else {
+            stopAccessibilityPolling()
+            return
+        }
+        guard accessibilityPollTimer == nil else { return }
+        let timer = Timer.scheduledTimer(
+            withTimeInterval: 1,
+            repeats: true
+        ) { _ in
+            Task { @MainActor in
+                syncAccessibilityMonitoring()
+            }
+        }
+        timer.tolerance = 0.25
+        accessibilityPollTimer = timer
+    }
+
+    private func stopAccessibilityPolling() {
+        accessibilityPollTimer?.invalidate()
+        accessibilityPollTimer = nil
     }
 
     private func requestEventPostingPermission() {
         accessibilityGranted = EventPostingPermission.request()
+        syncAccessibilityMonitoring()
     }
 }

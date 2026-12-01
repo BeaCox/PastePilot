@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import Foundation
+import PastePilotCore
 
 extension AppDelegate {
     func registerPopoverKeyMonitor() {
